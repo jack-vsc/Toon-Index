@@ -4,6 +4,9 @@
 //!   de uma extensão, então nenhum site consegue marcar capítulos como lidos;
 //! - celulares pareados, na rede de casa ou no Tailscale quando ligados no app, cada um com o seu token.
 //!
+//! E, sem token, só leitura: os builds de outros apps da pessoa (por exemplo o Project War) em
+//! `/releases/<app>/`, para baixar pelo navegador do celular e para o próprio app buscar atualização.
+//!
 //! As rotas e as respostas são as mesmas da versão em Electron: o app do celular e a extensão
 //! continuam como estão.
 
@@ -110,6 +113,7 @@ pub async fn serve(app: Shared) -> anyhow::Result<()> {
         .route("/bookmark", any(extension))
         .route("/read-up-to", any(extension))
         .with_state(app)
+        .merge(releases_router())
         .layer(axum::extract::DefaultBodyLimit::max(MAX_PDF));
     // A porta pode estar presa por um instante pela cópia do app que acabou de fechar: tenta de novo.
     let listener = loop {
@@ -127,6 +131,157 @@ pub async fn serve(app: Shared) -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+// ------------------------------------------------------------------ builds de outros apps
+
+/// As rotas sem token dos builds de outros apps (`/releases/<app>/…`).
+fn releases_router() -> Router {
+    Router::new()
+        .route("/releases/{app}", any(release_page))
+        .route("/releases/{app}/", any(release_page))
+        .route("/releases/{app}/{file}", any(release_file))
+}
+
+/// Nome de app ou de arquivo aceito em `/releases/`: letras, números, ponto, hífen e sublinhado, sem
+/// começar por ponto (nada de `..` nem de caminho).
+fn release_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// A pasta com os builds de um app: `<pasta de dados>/releases/<app>/`.
+fn release_dir(app: &str) -> Option<std::path::PathBuf> {
+    release_name_ok(app).then(|| toon_core::paths::data_dir().join("releases").join(app))
+}
+
+fn release_kind(file: &str) -> &'static str {
+    match file
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "apk" => "application/vnd.android.package-archive",
+        "json" => "application/json; charset=utf-8",
+        "zip" => "application/zip",
+        "exe" => "application/vnd.microsoft.portable-executable",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Um arquivo de build (o APK, o `latest.json` com a versão…). Só GET; sem token, como um link de download.
+async fn release_file(method: Method, Path((app, file)): Path<(String, String)>) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return err(StatusCode::METHOD_NOT_ALLOWED, "Só leitura.");
+    }
+    let Some(dir) = release_dir(&app).filter(|_| release_name_ok(&file)) else {
+        return err(StatusCode::NOT_FOUND, "Não encontrado.");
+    };
+    match tokio::fs::read(dir.join(&file)).await {
+        Ok(data) => {
+            let mut r = bytes(release_kind(&file), data);
+            let h = r.headers_mut();
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            if !file.ends_with(".json")
+                && let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{file}\""))
+            {
+                h.insert(header::CONTENT_DISPOSITION, v);
+            }
+            // o app do jogo lê a versão de qualquer origem (o Godot na web, por exemplo)
+            h.insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("*"),
+            );
+            r
+        }
+        Err(_) => err(StatusCode::NOT_FOUND, "Não encontrado."),
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A página para abrir no celular: nome, versão e um botão de download para cada arquivo do build.
+async fn release_page(method: Method, Path(app): Path<String>) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return err(StatusCode::METHOD_NOT_ALLOWED, "Só leitura.");
+    }
+    let Some(dir) = release_dir(&app) else {
+        return err(StatusCode::NOT_FOUND, "Não encontrado.");
+    };
+    let latest: Value = std::fs::read(dir.join("latest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
+    let title = latest["name"].as_str().unwrap_or(&app).to_string();
+    let version = latest["version"].as_str().unwrap_or("").to_string();
+    let mut files: Vec<(String, u64)> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let size = e.metadata().ok()?.len();
+                    (release_name_ok(&name) && !name.ends_with(".json")).then_some((name, size))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let buttons: String = files
+        .iter()
+        .map(|(f, size)| {
+            let label = if f.ends_with(".apk") { "Baixar para o celular" } else if f.ends_with(".zip") { "Baixar para o PC" } else { "Baixar" };
+            format!(
+                "<a class=\"b\" href=\"/releases/{a}/{f}\">{label}<small>{f} · {mb:.0} MB</small></a>",
+                a = html_escape(&app),
+                f = html_escape(f),
+                mb = *size as f64 / 1_048_576.0
+            )
+        })
+        .collect();
+    let body = if files.is_empty() {
+        "<p>Nenhum arquivo publicado ainda.</p>".to_string()
+    } else {
+        buttons
+    };
+    let notes = latest["notes"]
+        .as_str()
+        .map(|n| format!("<p class=\"n\">{}</p>", html_escape(n)))
+        .unwrap_or_default();
+    let html = format!(
+        "<!doctype html><html lang=\"pt-BR\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<title>{t}</title><style>body{{font-family:system-ui,sans-serif;background:#0d1117;color:#e6e6e6;margin:0;padding:24px;max-width:520px}}\
+h1{{color:#f2cc66;margin:0 0 4px}}.v{{color:#9aa4b2;margin:0 0 20px}}.b{{display:block;background:#7a5c1f;border:1px solid #f2cc66;color:#fff;\
+text-decoration:none;padding:16px;border-radius:10px;margin:12px 0;font-size:18px}}small{{display:block;color:#e8dcc0;font-size:13px;margin-top:4px}}\
+.n{{color:#c9d1d9}}.h{{color:#9aa4b2;font-size:13px;margin-top:24px}}</style></head><body>\
+<h1>{t}</h1><p class=\"v\">{v}</p>{notes}{body}\
+<p class=\"h\">No Android, depois de baixar, toque no arquivo e permita instalar apps desta fonte. Servido pelo Toon Index deste PC.</p></body></html>",
+        t = html_escape(&title),
+        v = if version.is_empty() {
+            String::new()
+        } else {
+            format!("Versão {}", html_escape(&version))
+        },
+    );
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        html,
+    )
+        .into_response()
 }
 
 fn report(body: &Value) -> Value {
@@ -755,4 +910,109 @@ async fn handle(
         }
         _ => err(StatusCode::NOT_FOUND, "Não encontrado."),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    #[test]
+    fn release_names_never_leave_the_folder() {
+        for ok in [
+            "projectwar",
+            "ProjectWar.apk",
+            "latest.json",
+            "app-1.2_b.zip",
+        ] {
+            assert!(release_name_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "..",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "..\\settings.json",
+            "c:",
+            "a b",
+            &"x".repeat(81),
+        ] {
+            assert!(!release_name_ok(bad), "{bad}");
+        }
+    }
+
+    async fn get(path: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let r = releases_router()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = r.status();
+        let headers = r.headers().clone();
+        let body = r.into_body().collect().await.unwrap().to_bytes().to_vec();
+        (status, headers, body)
+    }
+
+    #[tokio::test]
+    async fn serves_release_files_and_page_without_token() {
+        let dir = tempfile::tempdir().unwrap();
+        toon_core::paths::set_data_dir(dir.path().to_path_buf());
+        let app = toon_core::paths::data_dir().join("releases").join("demo");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("latest.json"),
+            r#"{"name":"Demo","version":"1.0","build":3}"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("Demo.apk"), b"PK-apk").unwrap();
+        std::fs::write(
+            toon_core::paths::data_dir().join("settings.json"),
+            b"secret",
+        )
+        .unwrap();
+
+        let (st, h, body) = get("/releases/demo/Demo.apk").await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body, b"PK-apk");
+        assert_eq!(
+            h[header::CONTENT_TYPE],
+            "application/vnd.android.package-archive"
+        );
+        assert!(
+            h[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .contains("Demo.apk")
+        );
+
+        let (st, _, body) = get("/releases/demo/latest.json").await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(String::from_utf8(body).unwrap().contains("\"build\":3"));
+
+        let (st, _, body) = get("/releases/demo/").await;
+        assert_eq!(st, StatusCode::OK);
+        let page = String::from_utf8(body).unwrap();
+        assert!(
+            page.contains("Demo")
+                && page.contains("/releases/demo/Demo.apk")
+                && page.contains("Versão 1.0")
+        );
+
+        // nada fora da pasta do app
+        assert_eq!(
+            get("/releases/demo/..%5Csettings.json").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get("/releases/..%5C..%5C/settings.json").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get("/releases/demo/nada.apk").await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
 }

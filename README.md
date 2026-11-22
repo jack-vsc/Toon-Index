@@ -81,6 +81,13 @@ node ../scripts/phone-release.mjs
 O PC entrega o APK aos celulares pareados, que oferecem a atualização sozinhos. Para parear, ligue
 "Atender o celular na rede" na aba Celular e leia o QR no app do celular.
 
+### Builds de outros apps
+
+O servidor também entrega, sem token e só para leitura, o que estiver em
+`%APPDATA%\Manga Index\releases\<app>\`: `/releases/<app>/` mostra uma página com os botões de download
+(para abrir no navegador do celular) e `/releases/<app>/<arquivo>` entrega o arquivo. O Project War publica
+lá o APK, o build do PC e o `latest.json` que o jogo consulta para buscar atualização.
+
 ### Extensão
 
 Em `edge://extensions` (ou `chrome://extensions`), ligue o modo de desenvolvedor e carregue a pasta
