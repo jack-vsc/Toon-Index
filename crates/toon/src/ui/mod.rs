@@ -321,11 +321,16 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "{} pede que você confirme que não é um robô.",
+                            "{} {}",
                             if c.site.is_empty() {
                                 "Um site"
                             } else {
                                 &c.site
+                            },
+                            if c.kind == "login" {
+                                "pede que você entre na sua conta."
+                            } else {
+                                "pede que você confirme que não é um robô."
                             }
                         ))
                         .family(theme::bold())

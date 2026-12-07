@@ -57,6 +57,8 @@ pub trait App: Send + Sync + 'static {
     async fn challenge_frame(&self, id: &str) -> anyhow::Result<Vec<u8>>;
     /// Um toque do celular na página: `x` e `y` de 0 a 1; "tap", "down" ou "up".
     async fn challenge_press(&self, id: &str, x: f64, y: f64, action: &str) -> anyhow::Result<()>;
+    /// Texto digitado no celular para a página (login); uma quebra de linha aperta Enter.
+    async fn challenge_type(&self, id: &str, text: &str) -> anyhow::Result<()>;
 }
 
 type Shared = Arc<dyn App>;
@@ -476,6 +478,16 @@ async fn handle(
                     ok(json!({ "ok": true }))
                 }
                 _ => bad("id, x e y."),
+            }
+        }
+        ("POST", "/api/challenge/type") => {
+            let b = b();
+            match (b["id"].as_str(), b["text"].as_str()) {
+                (Some(id), Some(text)) if text.chars().count() <= 500 => {
+                    app.challenge_type(id, text).await?;
+                    ok(json!({ "ok": true }))
+                }
+                _ => bad("id e text."),
             }
         }
         ("GET", "/api/cloud") => ok(app.cloud_for_phone()),

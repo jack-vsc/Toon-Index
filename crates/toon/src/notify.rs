@@ -140,17 +140,29 @@ pub async fn announce() {
     }
 }
 
-/// Um site pede que a pessoa confirme que não é um robô: aviso no Windows e no celular.
+/// Um site pede que a pessoa confirme que não é um robô, ou que entre na conta: aviso no Windows e
+/// no celular.
 pub fn challenge(info: &toon_web::challenge::Info, runtime: &tokio::runtime::Handle) {
-    let title = "Verificação pendente";
-    let body = format!(
-        "{} pede que você confirme que não é um robô. Resolva no celular ou na janela do Toon Index.",
-        if info.site.is_empty() {
-            "Um site"
-        } else {
-            &info.site
-        }
-    );
+    let site = if info.site.is_empty() {
+        "Um site"
+    } else {
+        &info.site
+    };
+    let (title, body) = if info.kind == "login" {
+        (
+            "Login pendente",
+            format!(
+                "{site} pede que você entre na sua conta. Entre pelo celular ou pela janela do Toon Index."
+            ),
+        )
+    } else {
+        (
+            "Verificação pendente",
+            format!(
+                "{site} pede que você confirme que não é um robô. Resolva no celular ou na janela do Toon Index."
+            ),
+        )
+    };
     toast(title, &body);
     let id = info.id.clone();
     runtime.spawn(async move {

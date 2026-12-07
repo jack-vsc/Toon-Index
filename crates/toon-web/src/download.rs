@@ -103,6 +103,9 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
     // Mandado para o login: entra com a conta de site-logins.env, quando há uma.
     if sign_in_if_asked(&tab, url).await {
         tokio::time::sleep(Duration::from_secs(2)).await;
+    } else if tab.wait_for_login().await? {
+        tab.open(url).await?;
+        tab.pass_challenge(|| progress(Stage::Challenge)).await?;
     }
     progress(Stage::Scrolling);
     until_pages_built(&tab).await;

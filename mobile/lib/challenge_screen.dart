@@ -9,11 +9,14 @@ import 'api.dart';
 /// browser that passed it. The page arrives as a picture, renewed every moment, and each tap on it is a
 /// click there; holding the finger holds the mouse button ("press and hold").
 class ChallengeScreen extends StatefulWidget {
-  const ChallengeScreen({super.key, required this.api, required this.id, required this.site});
+  const ChallengeScreen({super.key, required this.api, required this.id, required this.site, this.kind = 'robot'});
 
   final Api api;
   final String id;
   final String site;
+
+  /// 'robot' ("are you a robot") or 'login' (the site wants the account: typing is shown).
+  final String kind;
 
   @override
   State<ChallengeScreen> createState() => _ChallengeScreenState();
@@ -26,6 +29,8 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
   bool _done = false;
   bool _busy = false;
   Timer? _timer;
+  final _text = TextEditingController();
+  bool _hidden = true;
 
   @override
   void initState() {
@@ -37,6 +42,7 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _text.dispose();
     super.dispose();
   }
 
@@ -73,10 +79,25 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
     unawaited(Future.delayed(const Duration(milliseconds: 300), _load));
   }
 
+  /// Sends what was typed to the field tapped on the page; `enter` also presses Enter.
+  Future<void> _send({bool enter = false}) async {
+    final text = _text.text + (enter ? '\n' : '');
+    if (text.isEmpty) return;
+    try {
+      await widget.api.challengeType(widget.id, text);
+      _text.clear();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+    unawaited(Future.delayed(const Duration(milliseconds: 400), _load));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final login = widget.kind == 'login';
     return Scaffold(
-      appBar: AppBar(title: Text(widget.site.isEmpty ? 'Verificação' : 'Verificação · ${widget.site}')),
+      appBar: AppBar(
+          title: Text('${login ? 'Login' : 'Verificação'}${widget.site.isEmpty ? '' : ' · ${widget.site}'}')),
       body: _done
           ? Center(
               child: Padding(
@@ -84,19 +105,46 @@ class _ChallengeScreenState extends State<ChallengeScreen> {
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.check_circle, size: 56, color: Theme.of(context).colorScheme.primary),
                   const SizedBox(height: 16),
-                  const Text('Verificação concluída. O PC continua de onde parou.', textAlign: TextAlign.center),
+                  Text(login ? 'Login feito. O PC continua de onde parou.' : 'Verificação concluída. O PC continua de onde parou.',
+                      textAlign: TextAlign.center),
                   const SizedBox(height: 20),
                   FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar')),
                 ]),
               ),
             )
           : Column(children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Text(
-                  'Esta é a página aberta no PC. Toque nela como faria no navegador; segure o dedo quando o site pedir para pressionar e segurar.',
-                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Text(login
+                    ? 'Esta é a página de login aberta no PC. Toque no campo (e-mail, senha), digite abaixo e envie; Enter confirma.'
+                    : 'Esta é a página aberta no PC. Toque nela como faria no navegador; segure o dedo quando o site pedir para pressionar e segurar.'),
               ),
+              if (login)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Row(children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _text,
+                        obscureText: _hidden,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(
+                          hintText: 'Texto para o campo tocado',
+                          isDense: true,
+                          suffixIcon: IconButton(
+                            icon: Icon(_hidden ? Icons.visibility : Icons.visibility_off),
+                            onPressed: () => setState(() => _hidden = !_hidden),
+                          ),
+                        ),
+                        onSubmitted: (_) => _send(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(tooltip: 'Enviar', icon: const Icon(Icons.send), onPressed: _send),
+                    IconButton(tooltip: 'Enter', icon: const Icon(Icons.keyboard_return), onPressed: () => _send(enter: true)),
+                  ]),
+                ),
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),

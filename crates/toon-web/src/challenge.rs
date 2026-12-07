@@ -1,4 +1,5 @@
-//! Verificações de robô que precisam da pessoa ("não sou um robô", segurar o botão).
+//! Verificações de robô que precisam da pessoa ("não sou um robô", segurar o botão) e páginas de
+//! login sem conta guardada em `site-logins.env`.
 //!
 //! O cookie que libera o site vale só para o navegador que passou pela verificação, então ela é feita
 //! no próprio navegador do app, que continua fora da tela. O app avisa (no Windows e no celular) e a
@@ -10,7 +11,8 @@ use std::sync::OnceLock;
 use anyhow::{Context, anyhow};
 use chromiumoxide::Page;
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchMouseEventParams, DispatchMouseEventType, MouseButton,
+    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
+    InsertTextParams, MouseButton,
 };
 use chromiumoxide::cdp::browser_protocol::page::CaptureScreenshotFormat;
 use parking_lot::Mutex;
@@ -25,6 +27,8 @@ pub struct Info {
     pub site: String,
     pub url: String,
     pub since: i64,
+    /// "robot" (não sou um robô) ou "login" (o site pede para entrar na conta).
+    pub kind: String,
     /// A janela foi trazida para a tela do PC.
     pub on_screen: bool,
 }
@@ -60,7 +64,7 @@ pub fn list() -> Vec<Info> {
     PENDING.lock().iter().map(|p| p.info.clone()).collect()
 }
 
-pub(crate) fn add(page: Page, url: &str) -> String {
+pub(crate) fn add(page: Page, url: &str, kind: &str) -> String {
     let site = url::Url::parse(url)
         .ok()
         .and_then(|u| {
@@ -73,6 +77,7 @@ pub(crate) fn add(page: Page, url: &str) -> String {
         site,
         url: url.to_string(),
         since: toon_core::now_ms(),
+        kind: kind.to_string(),
         on_screen: false,
     };
     let id = info.id.clone();
@@ -161,6 +166,36 @@ pub async fn press(id: &str, x: f64, y: f64, action: &str) -> anyhow::Result<()>
         }
         page.execute(event(DispatchMouseEventType::MouseReleased)?)
             .await?;
+    }
+    Ok(())
+}
+
+/// Há um login esperando a pessoa (as janelas que ele abrir, como a do Google, ficam).
+pub(crate) fn login_pending() -> bool {
+    PENDING.lock().iter().any(|p| p.info.kind == "login")
+}
+
+/// Texto digitado no celular vai para o campo em foco da página; "\n" aperta Enter.
+pub async fn type_text(id: &str, text: &str) -> anyhow::Result<()> {
+    let page = page_of(id)?;
+    for (i, part) in text.split('\n').enumerate() {
+        if i > 0 {
+            for kind in [DispatchKeyEventType::KeyDown, DispatchKeyEventType::KeyUp] {
+                let mut key = DispatchKeyEventParams::builder()
+                    .r#type(kind.clone())
+                    .key("Enter")
+                    .code("Enter")
+                    .windows_virtual_key_code(13)
+                    .native_virtual_key_code(13);
+                if kind == DispatchKeyEventType::KeyDown {
+                    key = key.text("\r");
+                }
+                page.execute(key.build().map_err(|e| anyhow!(e))?).await?;
+            }
+        }
+        if !part.is_empty() {
+            page.execute(InsertTextParams::new(part)).await?;
+        }
     }
     Ok(())
 }

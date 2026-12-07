@@ -71,7 +71,7 @@ fn login_for(url: &str) -> Option<Login> {
     Some(Login { user, password })
 }
 
-fn on_login_page(url: &str) -> bool {
+pub(crate) fn on_login_page(url: &str) -> bool {
     url::Url::parse(url).is_ok_and(|u| {
         LOGIN_PATH.is_match(&format!(
             "{}{}",

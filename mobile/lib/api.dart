@@ -537,6 +537,12 @@ class Api {
           headers: {...authHeaders, 'Content-Type': 'application/json'},
           body: jsonEncode({'id': id, 'x': x, 'y': y, 'action': action})));
 
+  /// Text typed for the page's focused field (a site's login); a line break presses Enter.
+  Future<void> challengeType(String id, String text) => _send(
+      (url) => http.post(url('/api/challenge/type'),
+          headers: {...authHeaders, 'Content-Type': 'application/json'},
+          body: jsonEncode({'id': id, 'text': text})));
+
   Future<void> _post(String path, Object body) => _postFor(path, body, _timeout);
 
   Future<http.Response> _postFor(String path, Object body, Duration timeout) =>

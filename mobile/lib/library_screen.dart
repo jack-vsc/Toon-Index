@@ -123,7 +123,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _solve(String id, String site) async {
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => ChallengeScreen(api: widget.api, id: id, site: site)));
+    final kind = _challenges.where((c) => c['id'] == id).firstOrNull?['kind'] as String? ?? 'robot';
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => ChallengeScreen(api: widget.api, id: id, site: site, kind: kind)));
     unawaited(_loadChallenges());
   }
 
@@ -270,9 +272,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
           Card(
             margin: const EdgeInsets.symmetric(vertical: 8),
             child: ListTile(
-              leading: const Icon(Icons.verified_user_outlined),
-              title: Text('${(c['site'] as String?)?.isNotEmpty == true ? c['site'] : 'Um site'} pede verificação'),
-              subtitle: const Text('Confirme que não é um robô para o PC continuar.'),
+              leading: Icon(c['kind'] == 'login' ? Icons.login : Icons.verified_user_outlined),
+              title: Text('${(c['site'] as String?)?.isNotEmpty == true ? c['site'] : 'Um site'} '
+                  '${c['kind'] == 'login' ? 'pede login' : 'pede verificação'}'),
+              subtitle: Text(c['kind'] == 'login'
+                  ? 'Entre na sua conta para o PC continuar.'
+                  : 'Confirme que não é um robô para o PC continuar.'),
               trailing: FilledButton(onPressed: () => _solve(c['id'] as String, c['site'] as String? ?? ''), child: const Text('Resolver')),
             ),
           ),
