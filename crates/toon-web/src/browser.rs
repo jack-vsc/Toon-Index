@@ -53,8 +53,41 @@ async fn browser() -> anyhow::Result<std::sync::Arc<Browser>> {
         return Ok(b.clone());
     }
     let b = std::sync::Arc::new(connect().await?);
+    close_popups(b.clone()).await;
+    crate::taskbar::keep_hidden();
     *slot = Some(b.clone());
     Ok(b)
+}
+
+/// Janelas que os sites abrem sozinhos (anúncios ao clicar na página) são fechadas na hora: elas
+/// apareceriam na tela da pessoa. As de um login esperando a pessoa ficam, fora da tela.
+async fn close_popups(browser: std::sync::Arc<Browser>) {
+    use chromiumoxide::cdp::browser_protocol::target::{CloseTargetParams, EventTargetCreated};
+    let Ok(mut created) = browser.event_listener::<EventTargetCreated>().await else {
+        return;
+    };
+    let weak = std::sync::Arc::downgrade(&browser);
+    tokio::spawn(async move {
+        while let Some(event) = created.next().await {
+            let info = &event.target_info;
+            if info.r#type != "page" || info.opener_id.is_none() {
+                continue;
+            }
+            let Some(browser) = weak.upgrade() else {
+                break;
+            };
+            if crate::challenge::login_pending() {
+                if let Ok(page) = browser.get_page(info.target_id.clone()).await {
+                    let _ = place(&page, OFF_SCREEN, OFF_SCREEN).await;
+                }
+                continue;
+            }
+            tracing::info!("janela aberta pelo site fechada: {}", info.url);
+            let _ = browser
+                .execute(CloseTargetParams::new(info.target_id.clone()))
+                .await;
+        }
+    });
 }
 
 /// O endereço de depuração que o navegador anota no perfil quando está aberto.
@@ -124,6 +157,11 @@ pub(crate) async fn place(page: &Page, left: i64, top: i64) -> anyhow::Result<()
         .build();
     page.execute(SetWindowBoundsParams::new(window, bounds))
         .await?;
+    if left == OFF_SCREEN {
+        crate::taskbar::hide_offscreen();
+    } else {
+        crate::taskbar::show_at(left);
+    }
     Ok(())
 }
 
@@ -219,7 +257,11 @@ impl Tab {
             }
             waited = true;
             if pending.is_none() && started.elapsed() > CHALLENGE_SHOW_AFTER {
-                pending = Some(crate::challenge::add(self.page.clone(), &self.url().await));
+                pending = Some(crate::challenge::add(
+                    self.page.clone(),
+                    &self.url().await,
+                    "robot",
+                ));
                 on_shown();
             }
             if started.elapsed() > CHALLENGE_TIMEOUT {
@@ -240,6 +282,32 @@ impl Tab {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
         Ok(())
+    }
+
+    /// O site mandou para o login e não há conta guardada: avisa (no Windows e no celular) e espera a
+    /// pessoa entrar, pelo celular ou pela tela do PC, por até cinco minutos. `true` quando entrou.
+    pub async fn wait_for_login(&mut self) -> anyhow::Result<bool> {
+        if !crate::logins::on_login_page(&self.url().await) {
+            return Ok(false);
+        }
+        let id = crate::challenge::add(self.page.clone(), &self.url().await, "login");
+        let started = std::time::Instant::now();
+        let mut passed = false;
+        while started.elapsed() < CHALLENGE_TIMEOUT {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !crate::logins::on_login_page(&self.url().await) {
+                passed = true;
+                break;
+            }
+        }
+        if crate::challenge::finish(&id) {
+            let _ = self.place(OFF_SCREEN, OFF_SCREEN).await;
+        }
+        if !passed {
+            bail!("O site pediu login e ninguém entrou na conta.");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Ok(true)
     }
 
     /// Os cookies que o site tem nesta aba, como um cabeçalho `Cookie` para o endereço.
