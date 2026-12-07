@@ -250,6 +250,18 @@ export function addWorkSourceTo(workId: string, source: string): void {
   mergeDuplicateWorks()
 }
 
+/** The site moved a work to another address: works that had the old one get the new one in its place. */
+export function replaceWorkSource(old: string, moved: string): boolean {
+  let changed = false
+  const works = listWorks().map((w) => {
+    if (!w.sources?.includes(old)) return w
+    changed = true
+    return { ...w, sources: w.sources.filter((s) => s !== moved).map((s) => (s === old ? moved : s)) }
+  })
+  if (changed) saveWorks(works)
+  return changed
+}
+
 export function addWorkSource(name: string, source: string): void {
   const workId = indexWork(name)
   saveWorks(

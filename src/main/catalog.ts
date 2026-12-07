@@ -3,7 +3,7 @@ import { isLikelySameWork, isSameWork, readableNames, type CatalogMatch, type Ca
 import { displayName } from '../shared/works'
 import { chapterLinks, fillChapterGaps, linksScript, sourceFromChapter, type ChapterLink, type PageLink } from '../shared/updates'
 import { formatOf, normalizeName, sameName, type Work, type WorkInfo } from '../shared/works'
-import { applyCatalog, hasWorkCover, listLibrary, listWorks, saveWorkCover, saveWorkInfo } from './library'
+import { applyCatalog, hasWorkCover, listLibrary, listWorks, replaceWorkSource, saveWorkCover, saveWorkInfo } from './library'
 import { listReading } from './reading'
 import { getSettings } from './settings'
 import { askModel } from './translate'
@@ -595,8 +595,90 @@ export async function chapterList(match: { site: CatalogSite | 'link'; url: stri
   })
 }
 
-/** Any site: the chapters linked from the work's page, scrolled to the end for lists that load as they show. */
-async function pageChapters(url: string): Promise<{ title: string | null; chapters: ChapterLink[]; language: string | null }> {
+/**
+ * Any site: the chapters linked from the work's page. When the page no longer has the work (the site
+ * changed its addresses, as MangaFire did), the work is looked up by name in the site's search and read
+ * from its new address, which the library then keeps.
+ */
+async function pageChapters(url: string): Promise<{ title: string | null; chapters: ChapterLink[]; language: string | null; movedTo?: string }> {
+  const list = await readPageChapters(url)
+  if (list.chapters.length) return list
+  const moved = await movedWork(url).catch(() => null)
+  if (!moved) return list
+  const found = await readPageChapters(moved)
+  if (!found.chapters.length) return list
+  replaceWorkSource(url, moved)
+  return { ...found, movedTo: moved }
+}
+
+/** The work's name in its address, without the site's code before or after it ("/title/30x76-the-genius" -> "the genius"). */
+function nameInUrl(url: string): string | null {
+  let path: string
+  try {
+    path = new URL(url).pathname.toLowerCase()
+  } catch {
+    return null
+  }
+  const segment = path.split('/').filter((s) => /[a-z].*[-_].*[a-z]/.test(s)).pop()
+  if (!segment) return null
+  const words = segment.split(/[-_]+/).filter(Boolean)
+  if (words.length > 2 && words[0].length <= 8 && /\d/.test(words[0])) words.shift()
+  const last = words[words.length - 1]
+  if (words.length > 2 && last && last.length >= 2 && /\d/.test(last) && /^[a-z0-9]+$/.test(last)) words.pop()
+  return words.length >= 2 ? words.join(' ') : null
+}
+
+const bigrams = (s: string): Map<string, number> => {
+  const m = new Map<string, number>()
+  for (let i = 0; i < s.length - 1; i++) m.set(s.slice(i, i + 2), (m.get(s.slice(i, i + 2)) ?? 0) + 1)
+  return m
+}
+function dice(a: string, b: string): number {
+  const pa = bigrams(a)
+  const pb = bigrams(b)
+  let common = 0
+  for (const [k, n] of pa) common += Math.min(n, pb.get(k) ?? 0)
+  return (2 * common) / Math.max(1, a.length + b.length - 2)
+}
+
+/** Looks the work of `url` up by name in the site's search; its address there that is not `url`. */
+async function movedWork(url: string): Promise<string | null> {
+  const name = nameInUrl(url)
+  if (!name) return null
+  const page = new URL(url)
+  const host = page.hostname.replace(/^www\./, '')
+  const q = encodeURIComponent(name)
+  // Most manga sites are WordPress.
+  const search = host === 'mangafire.to' ? `${page.origin}/browse?keyword=${q}` : `${page.origin}/?s=${q}`
+  return withWindow(undefined, async (w) => {
+    await load(w, search)
+    await sleep(3_000)
+    const links = (await w.webContents.executeJavaScript(linksScript('a[href]'))) as PageLink[]
+    const wanted = normalizeName(name)
+    let best: { score: number; href: string } | null = null
+    for (const link of links) {
+      let found: URL
+      try {
+        found = new URL(link.href, page)
+      } catch {
+        continue
+      }
+      found.hash = ''
+      found.search = ''
+      const path = found.pathname.toLowerCase()
+      if (found.hostname.replace(/^www\./, '') !== host || found.href === url || /\/(chapter|capitulo|cap|ch|episode|episodio)\b/.test(path)) continue
+      const byText = dice(wanted, normalizeName((link.text ?? '').split('\n')[0]))
+      const other = nameInUrl(found.href)
+      const byPath = other ? dice(wanted, normalizeName(other)) : 0
+      const score = Math.max(byText, byPath)
+      if (score >= 0.8 && (!best || score > best.score)) best = { score, href: found.href }
+    }
+    return best?.href ?? null
+  })
+}
+
+/** The work's page, scrolled to the end for lists that load as they show. */
+async function readPageChapters(url: string): Promise<{ title: string | null; chapters: ChapterLink[]; language: string | null }> {
   if (!/^https?:\/\//i.test(url)) throw new Error('Cole o link da página da obra (o que começa com https://).')
   return withWindow(undefined, async (w) => {
     await load(w, url)
