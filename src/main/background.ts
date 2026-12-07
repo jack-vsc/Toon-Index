@@ -47,7 +47,8 @@ export function applyBackground(win: BrowserWindow | null): void {
   if (!process.env.MI_USER_DATA) {
     // The entry from when the app was called Manga Index goes, or Windows would start it twice.
     app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args, name: 'Manga Index' })
-    app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args, name: 'Toon Index' })
+    // The Rust app is the main one and owns the "Toon Index" entry: this version, kept up to date on
+    // its own branch, never puts itself there in its place (it would take the phone's port at sign-in).
   }
   if (enabled && !tray) createTray(win)
   if (!enabled && tray) {
