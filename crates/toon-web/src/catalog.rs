@@ -106,6 +106,9 @@ pub struct ChapterList {
     pub chapters: Vec<ChapterLink>,
     /// "pt-BR" quando o site já está em português: baixado, não traduzido.
     pub language: Option<String>,
+    /// O site mudou o endereço da obra: o endereço novo, de onde a lista veio.
+    #[serde(rename = "movedTo", skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
 }
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -365,6 +368,9 @@ async fn load(tab: &mut Tab, url: &str) -> anyhow::Result<()> {
     tab.pass_challenge(|| ()).await?;
     if sign_in_if_asked(tab, url).await {
         tokio::time::sleep(SETTLE).await;
+    } else if tab.wait_for_login().await? {
+        tab.open(url).await?;
+        tab.pass_challenge(|| ()).await?;
     }
     Ok(())
 }
@@ -381,6 +387,7 @@ pub async fn chapter_list(site: Site, url: &str) -> anyhow::Result<ChapterList> 
             title: None,
             chapters: mangadex_chapters(url).await?,
             language: None,
+            moved_to: None,
         }),
         Site::Mangakakalot => mangakakalot_chapters(url).await,
         Site::Mangalivre => mangalivre_chapters(url).await,
@@ -393,6 +400,7 @@ pub async fn chapter_list(site: Site, url: &str) -> anyhow::Result<ChapterList> 
                 title: None,
                 chapters: chapter_links(url, &links, true),
                 language: None,
+                moved_to: None,
             })
         }
         Site::Link => page_chapters(url).await,
@@ -505,6 +513,7 @@ async fn mangakakalot_chapters(url: &str) -> anyhow::Result<ChapterList> {
         title: None,
         chapters,
         language: None,
+        moved_to: None,
     })
 }
 
@@ -546,12 +555,89 @@ async fn mangalivre_chapters(url: &str) -> anyhow::Result<ChapterList> {
         title: None,
         chapters: chapter_links(url, &links, true),
         language: Some("pt-BR".into()),
+        moved_to: None,
     })
 }
 
-/// Qualquer site: os capítulos com link na página da obra, rolada até o fim para listas que carregam
-/// conforme aparecem.
+/// Qualquer site: os capítulos com link na página da obra. Quando a página não tem mais a obra (o
+/// site mudou os endereços), a obra é procurada pelo nome na busca do site e lida do endereço novo.
 async fn page_chapters(url: &str) -> anyhow::Result<ChapterList> {
+    let list = read_page_chapters(url).await?;
+    if !list.chapters.is_empty() {
+        return Ok(list);
+    }
+    let Some(new) = moved_work(url).await else {
+        return Ok(list);
+    };
+    tracing::info!("obra mudou de endereço: {url} -> {new}");
+    let mut moved = read_page_chapters(&new).await?;
+    if moved.chapters.is_empty() {
+        return Ok(list);
+    }
+    moved.moved_to = Some(new);
+    Ok(moved)
+}
+
+/// O nome da obra no endereço dela, sem o código do site na frente ou no fim
+/// ("/title/30x76-the-genius-midfielder" -> "the genius midfielder").
+fn name_in_url(url: &str) -> Option<String> {
+    let page = url::Url::parse(url).ok()?;
+    let slug = work_slug(page.path())?;
+    let mut words: Vec<&str> = slug.split(['-', '_']).filter(|w| !w.is_empty()).collect();
+    if words.len() > 2 && words[0].len() <= 8 && words[0].chars().any(|c| c.is_ascii_digit()) {
+        words.remove(0);
+    }
+    (words.len() >= 2).then(|| words.join(" "))
+}
+
+/// Procura a obra de `url` pelo nome na busca do site e devolve o endereço dela que não é `url`.
+async fn moved_work(url: &str) -> Option<String> {
+    let page = url::Url::parse(url).ok()?;
+    let name = name_in_url(url)?;
+    let origin = page.origin().ascii_serialization();
+    let host = page.host_str()?.trim_start_matches("www.").to_string();
+    let query: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+    let search = match host.as_str() {
+        "mangafire.to" => format!("{origin}/browse?keyword={query}"),
+        // A maioria dos sites de mangá é WordPress.
+        _ => format!("{origin}/?s={query}"),
+    };
+    let mut tab = Tab::new().await.ok()?;
+    load(&mut tab, &search).await.ok()?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let links: Vec<PageLink> = tab.eval(&links_script("a[href]")).await.ok()?;
+    let wanted = normalize_name(&name);
+    let mut best: Option<(f64, String)> = None;
+    for link in links {
+        let Ok(mut found) = page.join(&link.href) else {
+            continue;
+        };
+        found.set_fragment(None);
+        found.set_query(None);
+        let path = found.path().to_lowercase();
+        if found.host_str().map(|h| h.trim_start_matches("www.")) != Some(host.as_str())
+            || found.as_str() == url
+            || CHAPTER_PAGE.is_match(&path)
+            || path.contains("/chapter")
+            || path.contains("/capitulo")
+        {
+            continue;
+        }
+        let text = link.text.lines().next().unwrap_or("").to_string();
+        let by_text = dice(&wanted, &normalize_name(&text));
+        let by_path = name_in_url(found.as_str())
+            .map(|n| dice(&wanted, &normalize_name(&n)))
+            .unwrap_or(0.0);
+        let score = by_text.max(by_path);
+        if score >= 0.8 && best.as_ref().is_none_or(|(s, _)| score > *s) {
+            best = Some((score, found.to_string()));
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+/// A página da obra, rolada até o fim para listas que carregam conforme aparecem.
+async fn read_page_chapters(url: &str) -> anyhow::Result<ChapterList> {
     if !url.starts_with("http") {
         bail!("Cole o link da página da obra (o que começa com https://).");
     }
@@ -592,6 +678,7 @@ async fn page_chapters(url: &str) -> anyhow::Result<ChapterList> {
         title,
         chapters,
         language: (!language.is_empty()).then_some(language),
+        moved_to: None,
     })
 }
 

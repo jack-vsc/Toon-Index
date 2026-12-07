@@ -380,8 +380,16 @@ pub async fn check_now(engine: &Engine) {
         if i > 0 {
             tokio::time::sleep(BETWEEN_SITES).await;
         }
-        let check = match catalog::chapter_list(Site::of_url(source), source).await {
-            Ok(list) => match list.chapters.last() {
+        let mut source = source.clone();
+        let check = match catalog::chapter_list(Site::of_url(&source), &source).await {
+            Ok(list) => {
+                if let Some(new) = &list.moved_to
+                    && library::replace_work_source(&source, new).unwrap_or(false)
+                {
+                    source = new.clone();
+                    engine.touch();
+                }
+                match list.chapters.last() {
                 Some(last) => SourceCheck {
                     checked_at: toon_core::now_ms(),
                     latest: Some(last.chapter),
@@ -393,10 +401,15 @@ pub async fn check_now(engine: &Engine) {
                     error: Some("Nenhum capítulo encontrado nesta página. Use a página da obra, a que lista os capítulos.".into()),
                     ..Default::default()
                 },
+                }
+            }
+            Err(e) => SourceCheck {
+                checked_at: toon_core::now_ms(),
+                error: Some(e.to_string()),
+                ..Default::default()
             },
-            Err(e) => SourceCheck { checked_at: toon_core::now_ms(), error: Some(e.to_string()), ..Default::default() },
         };
-        let _ = updates::record_check(source, check);
+        let _ = updates::record_check(&source, check);
     }
     let _ = updates::change(|s| s.last_run = Some(toon_core::now_ms()));
     crate::notify::announce().await;
@@ -427,9 +440,14 @@ impl toon_server::App for ServerHooks {
 
     async fn chapter_list(&self, site: &str, url: &str) -> anyhow::Result<Value> {
         let site: Site = serde_json::from_value(Value::String(site.into())).unwrap_or(Site::Link);
-        Ok(serde_json::to_value(
-            catalog::chapter_list(site, url).await?,
-        )?)
+        let list = catalog::chapter_list(site, url).await?;
+        // O site mudou o endereço da obra: a biblioteca (e o celular, por ela) passa a usar o novo.
+        if let Some(new) = &list.moved_to
+            && library::replace_work_source(url, new).unwrap_or(false)
+        {
+            self.engine.touch();
+        }
+        Ok(serde_json::to_value(list)?)
     }
 
     async fn link_work(&self, work_id: &str, matches: Value) -> anyhow::Result<()> {
@@ -463,6 +481,10 @@ impl toon_server::App for ServerHooks {
 
     async fn challenge_press(&self, id: &str, x: f64, y: f64, action: &str) -> anyhow::Result<()> {
         toon_web::challenge::press(id, x, y, action).await
+    }
+
+    async fn challenge_type(&self, id: &str, text: &str) -> anyhow::Result<()> {
+        toon_web::challenge::type_text(id, text).await
     }
 
     fn check_updates(&self) {

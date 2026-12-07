@@ -396,6 +396,26 @@ pub fn add_work_source_to(work_id: &str, source: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// O site mudou o endereço de uma obra: quem tinha o antigo passa a ter o novo no mesmo lugar.
+pub fn replace_work_source(old: &str, new: &str) -> anyhow::Result<bool> {
+    let mut changed = false;
+    change_works(|works| {
+        for w in works.iter_mut() {
+            if let Some(list) = w.sources.as_mut()
+                && list.iter().any(|s| s == old)
+            {
+                list.retain(|s| s != new);
+                for s in list.iter_mut().filter(|s| *s == old) {
+                    *s = new.to_string();
+                }
+                changed = true;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(changed)
+}
+
 /// A obra chamada `name` (criada se for nova) recebe `source` na frente das páginas que já tinha.
 pub fn add_work_source(name: &str, source: &str) -> anyhow::Result<()> {
     let id = index_work(name, Format::Comic, false)?;
