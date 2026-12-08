@@ -658,11 +658,13 @@ export function WorkPage({
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [fullSynopsis, setFullSynopsis] = useState(false)
+  // Which name to look the work up by on MangaDex: '' is the automatic way.
+  const [refreshBy, setRefreshBy] = useState('')
   const refresh = async () => {
     setRefreshing(true)
     setRefreshError(null)
     try {
-      await window.api.works.refresh(work.id)
+      await window.api.works.refresh(work.id, refreshBy || undefined)
       onWorksChanged()
     } catch (err) {
       setRefreshError(String((err as Error).message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
@@ -745,6 +747,19 @@ export function WorkPage({
             <button className="secondary" onClick={() => setEditing(!editing)}>
               {editing ? 'Fechar edição' : 'Editar obra'}
             </button>
+            <select
+              className="pill-select"
+              value={refreshBy}
+              title="Por qual nome procurar a obra no MangaDex (quando o automático pegou outra obra)"
+              onChange={(e) => setRefreshBy(e.target.value)}
+            >
+              <option value="">Procurar: automático</option>
+              {work.names.map((n) => (
+                <option key={n} value={n}>
+                  Procurar: {displayName(n)}
+                </option>
+              ))}
+            </select>
             <button
               className="secondary"
               onClick={refresh}

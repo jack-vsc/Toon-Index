@@ -270,7 +270,7 @@ function registerIpc(): void {
   ipcMain.handle('works:chapters', (_e, match: { site: CatalogSite | 'link'; url: string }) => chapterList(match))
   ipcMain.handle('works:search', (_e, query: string, own?: boolean) => searchCatalogToChoose(query, own === true))
   ipcMain.handle('works:link', (_e, workId: string, matches: CatalogMatch[]) => linkWork(workId, matches))
-  ipcMain.handle('works:refresh', (_e, workId: string) => refreshWork(workId))
+  ipcMain.handle('works:refresh', (_e, workId: string, name?: string) => refreshWork(workId, name))
   ipcMain.handle('works:move', (_e, entryId: string, target: { workId: string } | { newName: string }) => moveToWork(entryId, target))
   registerEvalIpc()
 }

@@ -97,7 +97,7 @@ const api: MangaApi = {
     chapters: (match) => ipcRenderer.invoke('works:chapters', match),
     search: (query, own) => ipcRenderer.invoke('works:search', query, own),
     link: (workId, matches) => ipcRenderer.invoke('works:link', workId, matches),
-    refresh: (workId) => ipcRenderer.invoke('works:refresh', workId)
+    refresh: (workId, name) => ipcRenderer.invoke('works:refresh', workId, name)
   },
   cloud: {
     status: () => ipcRenderer.invoke('cloud:status'),

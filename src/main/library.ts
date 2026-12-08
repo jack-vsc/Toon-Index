@@ -202,8 +202,13 @@ export function applyCatalog(
   // Very short names ("Item") would catch chapters of other works.
   const names = found.names.filter((n) => normalizeName(n).length >= 4 && !taken.has(normalizeName(n)))
   const sources = [...new Set([...(work.sources ?? []), ...found.sources])].slice(0, MAX_SOURCES)
+  const named = names.reduce(withName, work)
+  // A name chosen by hand stays first, even past a longer one that starts the same ("Ao Ashi" does not
+  // turn into "Ao Ashi - Playmaker").
+  const chosen = work.names[0]
+  if (work.namedByHand && chosen && named.names[0] !== chosen) named.names = [chosen, ...named.names.filter((n) => n !== chosen)]
   const updated: Work = {
-    ...names.reduce(withName, work),
+    ...named,
     ...(sources.length && { sources }),
     catalog: { checkedAt: Date.now(), sites: [...new Set([...(work.catalog?.sites ?? []), ...found.sites])] }
   }

@@ -3,7 +3,7 @@ import { isLikelySameWork, isSameWork, readableNames, type CatalogMatch, type Ca
 import { displayName } from '../shared/works'
 import { chapterLinks, fillChapterGaps, linksScript, sourceFromChapter, type ChapterLink, type PageLink } from '../shared/updates'
 import { formatOf, normalizeName, sameName, type Work, type WorkInfo } from '../shared/works'
-import { applyCatalog, hasWorkCover, listLibrary, listWorks, replaceWorkSource, saveWorkCover, saveWorkInfo } from './library'
+import { applyCatalog, hasWorkCover, listLibrary, listWorks, replaceWorkSource, saveWorkCover, saveWorkInfo, saveWorkSources } from './library'
 import { listReading } from './reading'
 import { getSettings } from './settings'
 import { askModel } from './translate'
@@ -229,10 +229,26 @@ async function coverInPage(win: BrowserWindow, url: string): Promise<Buffer | nu
  * MangaDex; what MangaDex lacks (or the whole, for works it does not have) from the work's page on the
  * site its chapters come from.
  */
-export async function refreshWork(workId: string): Promise<Work[]> {
-  const work = listWorks().find((w) => w.id === workId)
+export async function refreshWork(workId: string, name?: string): Promise<Work[]> {
+  let work = listWorks().find((w) => w.id === workId)
   if (!work) throw new Error('Obra não encontrada.')
-  const mangadex = (work.sources ?? []).map(mangadexId).find((id): id is string => !!id) ?? (await findMangadexId(work))
+  let mangadex: string | null
+  if (name) {
+    // Looked up by a name picked by the person: the work with that name (or one very close), never the
+    // first result, which would bring another work's cover; a MangaDex link of another work goes.
+    const results = await searchMangadex(name)
+    const pick =
+      results.find((m) => sameName(m.title, name) || m.altNames.some((a) => sameName(a, name))) ?? results.find((m) => isLikelySameWork([name], m))
+    mangadex = pick ? mangadexId(pick.url) : null
+    if (!mangadex) throw new Error(`Nada no MangaDex com o nome "${name}". Tente outro nome da obra.`)
+    const kept = (work.sources ?? []).filter((s) => !mangadexId(s) || mangadexId(s) === mangadex)
+    if (kept.length !== (work.sources ?? []).length) {
+      saveWorkSources(work.id, kept)
+      work = { ...work, sources: kept }
+    }
+  } else {
+    mangadex = (work.sources ?? []).map(mangadexId).find((id): id is string => !!id) ?? (await findMangadexId(work))
+  }
   const details = mangadex ? await mangadexDetails(mangadex).catch(() => null) : null
   const pages = workPages(work).filter((p) => !mangadexId(p))
   const lacking = !details || !details.cover || !details.info.synopsis || !details.info.tags?.length
