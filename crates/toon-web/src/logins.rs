@@ -87,7 +87,9 @@ pub async fn sign_in_if_asked(tab: &Tab, url: &str) -> bool {
     if !on_login_page(&here) {
         return false;
     }
-    let Some(login) = login_for(&here) else {
+    // Um site que mudou de nome manda o endereço antigo para o login do novo (mediocrescan.com ->
+    // laranjatoons.com): a conta guardada com o nome antigo vale para onde ele mesmo mandou.
+    let Some(login) = login_for(&here).or_else(|| login_for(url)) else {
         return false;
     };
     let script = format!(

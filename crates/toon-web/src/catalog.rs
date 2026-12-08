@@ -668,7 +668,15 @@ async fn read_page_chapters(url: &str) -> anyhow::Result<ChapterList> {
         .await
         .unwrap_or_default();
     let links: Vec<PageLink> = tab.eval(&links_script("a[href]")).await?;
-    let chapters = fill_chapter_gaps(chapter_links(url, &links, false));
+    // Os links são do endereço em que a página abriu: um site que mudou de nome manda o antigo para o
+    // novo (mediocrescan.com -> laranjatoons.com), e os capítulos ficam no novo.
+    let here = tab.url().await;
+    let base = if here.starts_with("http") {
+        here.as_str()
+    } else {
+        url
+    };
+    let chapters = fill_chapter_gaps(chapter_links(base, &links, false));
     let title = title
         .split(['|', '–', '—'])
         .next()
