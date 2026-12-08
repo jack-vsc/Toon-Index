@@ -82,6 +82,18 @@ export async function fetchWebChapter(url: string, sender: WebContents): Promise
     // A page that keeps them all is read as it is at the end: an image swapped for a sharper one while
     // scrolling would otherwise come twice.
     if (last.urls.length >= found.urls.length / 2) Object.assign(found, last)
+    // A reader that hides its pages from the app's window (mgread's "disable-devtool" swaps the chapter
+    // for a notice, seconds after opening): the pages come from the page's HTML, fetched directly,
+    // where they already are.
+    if (await win.webContents.executeJavaScript(GUARDED)) {
+      const res = await ses.fetch(url, { headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' } })
+      if (!res.ok) throw new Error(`O site respondeu ${res.status} ao pedir a página do capítulo.`)
+      const fromHtml = readerImages(url, await res.text())
+      if (!fromHtml.urls.length) {
+        throw new Error('O site esconde as páginas do capítulo do navegador do app, e elas não estão no HTML da página.')
+      }
+      Object.assign(found, fromHtml)
+    }
     if (!found.urls.length) {
       throw new Error('Não encontrei as páginas do capítulo nesse link. Confira se é a página de leitura do capítulo.')
     }
@@ -107,6 +119,40 @@ export async function fetchWebChapter(url: string, sender: WebContents): Promise
       running = null
     }
   }
+}
+
+/** The notice "disable-devtool" puts where the chapter was. */
+const GUARDED = String.raw`/developer tools (has been|is) detected|close (the )?devtools?/i.test((document.querySelector('#chapter-content, .reading-content, #readerarea') || document.body).innerText || '')`
+
+/**
+ * The chapter's pages in the page's HTML, read without running its scripts: the `<img>` tags of the
+ * reader block, with the lazy address when there is one.
+ */
+export function readerImages(url: string, html: string): { title: string; urls: string[] } {
+  const title = (/<title>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/&#8211;/g, '–').replace(/&amp;/g, '&').trim()
+  const start = html.search(/id=["']?(chapter-content|readerarea)\b|class=["'][^"']*\breading-content\b/i)
+  if (start < 0) return { title, urls: [] }
+  const rest = html.slice(start)
+  const end = rest.indexOf('</div>')
+  const block = end < 0 ? rest : rest.slice(0, end)
+  const urls: string[] = []
+  for (const [tag] of block.matchAll(/<img\b[^>]*>/gi)) {
+    let pick: { rank: number; value: string } | null = null
+    for (const m of tag.matchAll(/\b(data-original-src|data-src|data-lazy-src|data-original|data-url|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const value = (m[2] ?? m[3] ?? m[4] ?? '').trim()
+      if (!value || value.startsWith('data:')) continue
+      const rank = m[1].toLowerCase() === 'src' ? 1 : 0
+      if (!pick || rank < pick.rank) pick = { rank, value }
+    }
+    if (!pick) continue
+    try {
+      const full = new URL(pick.value, url).href
+      if (!urls.includes(full)) urls.push(full)
+    } catch {
+      // not an address
+    }
+  }
+  return { title, urls }
 }
 
 /** MangaDex's reader draws its pages from its image API, which gives their addresses directly. */
