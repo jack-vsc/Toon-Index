@@ -282,6 +282,23 @@ impl App {
                     });
                 ui.add_space(22.0);
 
+                if self.editor.as_ref().is_some_and(|e| e.work_id == work.id) {
+                    match self.work_editor(ui, work, !records.is_empty()) {
+                        Some(super::editor::Done::Close) => {
+                            self.editor = None;
+                            self.reload();
+                        }
+                        Some(super::editor::Done::Deleted) => {
+                            self.editor = None;
+                            back = true;
+                            self.reload();
+                        }
+                        Some(super::editor::Done::Changed) => self.reload(),
+                        None => {}
+                    }
+                    ui.add_space(22.0);
+                }
+
                 // Os capítulos.
                 ui.horizontal(|ui| {
                     ui.label(theme::heading(unit_many, 20.0));
@@ -557,20 +574,45 @@ impl App {
                 let _ = library::set_work_auto(&work.id, auto);
                 self.reload();
             }
+            let editing = self.editor.as_ref().is_some_and(|e| e.work_id == work.id);
+            if ui.button(if editing { "Fechar edição" } else { "✎ Editar obra" }).clicked() {
+                self.editor = if editing { None } else { Some(super::editor::Editor::new(work)) };
+            }
             if self.refreshing.is_some() {
                 ui.spinner();
-            } else if ui
-                .button("↻ Atualizar dados")
-                .on_hover_text("Capa, nome, sinopse, gêneros e situação do MangaDex, ou da página da obra no site dos capítulos")
-                .clicked()
-            {
-                let id = work.id.clone();
-                self.refreshing = Some(Pending::spawn(&self.runtime, ctx, async move {
-                    toon_web::details::refresh_work(&id)
-                        .await
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                }));
+                ui.label(RichText::new("Atualizando…").color(theme::MUTED));
+            } else {
+                // Por qual nome procurar no MangaDex: automático (como sempre) ou um nome escolhido,
+                // quando o automático pegou outra obra (capa errada).
+                let mut by: Option<Option<String>> = None;
+                ui.menu_button("↻ Atualizar dados ▾", |ui| {
+                    ui.set_min_width(280.0);
+                    if ui
+                        .button("Automático")
+                        .on_hover_text("Capa, nome, sinopse, gêneros e situação do MangaDex, ou da página da obra no site dos capítulos")
+                        .clicked()
+                    {
+                        by = Some(None);
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Procurar no MangaDex por:").size(12.0).color(theme::MUTED));
+                    for name in &work.names {
+                        if ui.button(display_name(name)).clicked() {
+                            by = Some(Some(name.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(name) = by {
+                    let id = work.id.clone();
+                    self.refreshing = Some(Pending::spawn(&self.runtime, ctx, async move {
+                        toon_web::details::refresh_work_by(&id, name.as_deref())
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    }));
+                }
             }
             if let Some(source) = work.sources().first()
                 && ui.button("Abrir no site ↗").clicked()

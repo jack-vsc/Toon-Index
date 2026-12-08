@@ -16,6 +16,7 @@ use toon_web::catalog::{self, ChapterList, Match, SiteResult};
 use crate::engine::{self, Engine};
 use crate::tasks::Pending;
 
+mod editor;
 mod panels;
 mod reader;
 pub mod theme;
@@ -53,6 +54,7 @@ pub struct App {
     chapter_query: String,
     oldest_first: bool,
     full_synopsis: bool,
+    editor: Option<editor::Editor>,
     selected_entry: Option<String>,
     refreshing: Option<Pending<Result<(), String>>>,
     history: Option<Vec<toon_core::history::HistoryWork>>,
@@ -110,6 +112,7 @@ impl App {
             chapter_query: String::new(),
             oldest_first: false,
             full_synopsis: false,
+            editor: None,
             selected_entry: None,
             refreshing: None,
             history: None,
@@ -260,12 +263,21 @@ impl App {
                 && self.selected.is_none()
             {
                 let name = toon_core::names::normalize_name(name);
-                let found = self.works.iter().find(|w| {
-                    w.names
-                        .iter()
-                        .any(|n| toon_core::names::normalize_name(n).contains(&name))
-                });
-                self.selected = found.map(|w| w.id.clone());
+                let found = self
+                    .works
+                    .iter()
+                    .find(|w| {
+                        w.names
+                            .iter()
+                            .any(|n| toon_core::names::normalize_name(n).contains(&name))
+                    })
+                    .cloned();
+                self.selected = found.as_ref().map(|w| w.id.clone());
+                if kind == "editar"
+                    && let Some(w) = &found
+                {
+                    self.editor = Some(editor::Editor::new(w));
+                }
                 if kind == "leitor-v" {
                     self.settings.reader_mode = settings::ReaderMode::Scroll;
                 }
