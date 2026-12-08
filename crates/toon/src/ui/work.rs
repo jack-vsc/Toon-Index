@@ -134,6 +134,8 @@ enum Action {
     Toggle(f64, bool),
     UpTo(f64),
     Site(String),
+    /// Traduzir (ou baixar, se o site for em português) um capítulo que não está neste PC.
+    Fetch(f64),
 }
 
 impl App {
@@ -398,6 +400,11 @@ impl App {
             Some(Action::Site(url)) => {
                 let _ = open::that(url);
             }
+            Some(Action::Fetch(c)) => {
+                if self.next_chapters.is_none() {
+                    self.queue_chapters(ctx, work, Wanted::One(c));
+                }
+            }
             None => {}
         }
     }
@@ -529,7 +536,7 @@ impl App {
                     .flatten()
                     .reduce(f64::max)
                     .unwrap_or(0.0);
-                self.queue_next(ctx, work, after);
+                self.queue_chapters(ctx, work, Wanted::After(after));
             }
             if ui
                 .button(if work.favorite { "♥ Favorita" } else { "♡ Favoritar" })
@@ -826,6 +833,14 @@ impl App {
             {
                 *action = Some(Action::Open(e.clone()));
             }
+            if entry.is_none()
+                && ui
+                    .add_enabled(self.next_chapters.is_none(), egui::Button::new("Traduzir"))
+                    .on_hover_text("Procurar este capítulo nos sites da obra e pôr na fila (só baixa, se o site já for em português)")
+                    .clicked()
+            {
+                *action = Some(Action::Fetch(row.chapter));
+            }
             if ui
                 .button("Lidos até aqui")
                 .on_hover_text("Marcar este e todos os anteriores como lidos")
@@ -836,66 +851,93 @@ impl App {
         });
     }
 
-    /// "Próximos capítulos": os depois de `after`, do primeiro site da obra que listar, para a fila com
-    /// o perfil de tradução ativo (sites em português são só baixados).
-    fn queue_next(&mut self, ctx: &egui::Context, work: &Work, after: f64) {
+    /// "Próximos capítulos" (os depois de `after`) ou um capítulo só: procura em todos os sites da
+    /// obra, cada capítulo do primeiro site que o tiver, e põe na fila com o perfil de tradução ativo
+    /// (os de site em português são só baixados).
+    fn queue_chapters(&mut self, ctx: &egui::Context, work: &Work, wanted: Wanted) {
         let sources: Vec<String> = work.sources().to_vec();
         let name = display_name(work.name());
         let profile = self.settings.active_profile_id.clone();
         self.next_chapters = Some(Pending::spawn(&self.runtime, ctx, async move {
-            let mut last_error =
-                String::from("A obra não tem site ligado: busque por ela e escolha o site.");
+            if sources.is_empty() {
+                return Err("A obra não tem site ligado: busque por ela e escolha o site.".into());
+            }
+            let key = |c: f64| (c * 1000.0).round() as i64;
+            let mut taken: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+            let mut errors: Vec<String> = Vec::new();
+            let mut listed = false;
+            let mut queued: Vec<String> = Vec::new();
             for source in sources {
-                match catalog::chapter_list(Site::of_url(&source), &source).await {
-                    Ok(list) => {
-                        let source = list.moved_to.clone().unwrap_or(source);
-                        let chapters: Vec<BatchChapter> = list
-                            .chapters
-                            .iter()
-                            .filter(|c| c.chapter > after)
-                            .map(|c| BatchChapter {
-                                chapter: c.chapter,
-                                url: c.url.clone(),
-                            })
-                            .collect();
-                        if chapters.is_empty() {
-                            if list.chapters.is_empty() {
-                                last_error =
-                                    format!("{}: nenhum capítulo na página.", site_of(&source));
-                                continue;
-                            }
-                            return Ok(format!(
-                                "Nenhum capítulo depois do {} em {}.",
-                                number_text(after),
-                                site_of(&source)
-                            ));
-                        }
-                        let download = list
-                            .language
-                            .as_deref()
-                            .is_some_and(|l| l.starts_with("pt"));
-                        let mut options = serde_json::Map::new();
-                        options.insert("activeProfileId".into(), profile.clone().into());
-                        jobs::add_batch(
-                            &name,
-                            &site_of(&source),
-                            &chapters,
-                            download,
-                            "PC",
-                            Some(options),
-                        )
-                        .map_err(|e| e.to_string())?;
-                        return Ok(format!(
-                            "{} capítulos de {} na fila ({}).",
-                            chapters.len(),
-                            site_of(&source),
-                            if download { "baixar" } else { "traduzir" }
-                        ));
+                let list = match catalog::chapter_list(Site::of_url(&source), &source).await {
+                    Ok(list) => list,
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", site_of(&source)));
+                        continue;
                     }
-                    Err(e) => last_error = format!("{}: {e}", site_of(&source)),
+                };
+                let source = list.moved_to.clone().unwrap_or(source);
+                listed |= !list.chapters.is_empty();
+                let mut chapters: Vec<BatchChapter> = Vec::new();
+                for c in &list.chapters {
+                    if wanted.wants(c.chapter) && taken.insert(key(c.chapter)) {
+                        chapters.push(BatchChapter {
+                            chapter: c.chapter,
+                            url: c.url.clone(),
+                        });
+                    }
+                }
+                if chapters.is_empty() {
+                    continue;
+                }
+                chapters.sort_by(|a, b| a.chapter.total_cmp(&b.chapter));
+                let download = list.language.as_deref().is_some_and(|l| l.starts_with("pt"));
+                let mut options = serde_json::Map::new();
+                options.insert("activeProfileId".into(), profile.clone().into());
+                jobs::add_batch(&name, &site_of(&source), &chapters, download, "PC", Some(options))
+                    .map_err(|e| e.to_string())?;
+                let numbers = match chapters.as_slice() {
+                    [one] => number_text(one.chapter),
+                    [first, .., last] => format!("{} a {}", number_text(first.chapter), number_text(last.chapter)),
+                    [] => String::new(),
+                };
+                queued.push(format!(
+                    "{} de {} ({numbers})",
+                    if download { "baixar" } else { "traduzir" },
+                    site_of(&source)
+                ));
+                if matches!(wanted, Wanted::One(_)) {
+                    break;
                 }
             }
-            Err(last_error)
+            if !queued.is_empty() {
+                return Ok(format!("Na fila: {}.", queued.join("; ")));
+            }
+            if !listed && !errors.is_empty() {
+                return Err(errors.join(" · "));
+            }
+            Ok(match wanted {
+                Wanted::After(after) => format!(
+                    "Nenhum site da obra tem capítulo depois do {}.",
+                    number_text(after)
+                ),
+                Wanted::One(c) => format!("Nenhum site da obra tem o capítulo {}.", number_text(c)),
+            })
         }));
+    }
+}
+
+/// Quais capítulos procurar nos sites.
+#[derive(Clone, Copy)]
+enum Wanted {
+    After(f64),
+    One(f64),
+}
+
+impl Wanted {
+    fn wants(self, c: f64) -> bool {
+        match self {
+            Wanted::After(after) => c > after,
+            Wanted::One(n) => (c - n).abs() < 1e-6,
+        }
     }
 }
