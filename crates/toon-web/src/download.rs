@@ -146,6 +146,15 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
         found = last.urls;
         title = last.title;
     }
+    // Leitor que esconde as páginas do navegador do app (o "disable-devtool" do mgread troca o
+    // capítulo por um aviso, segundos depois de abrir): as páginas vêm do HTML da página, baixado
+    // direto, onde já estão.
+    if tab.eval::<bool>(GUARDED).await.unwrap_or(false) {
+        let cookies = tab.cookie_header(url).await;
+        let agent = tab.user_agent().await;
+        let (title, found) = pages_in_html(url, &cookies, &agent).await?;
+        return download_all(&tab, url, title, found, &cookies, &agent, &progress).await;
+    }
     if found.is_empty() {
         bail!(
             "Não encontrei as páginas do capítulo nesse link. Confira se é a página de leitura do capítulo."
@@ -153,18 +162,28 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
     }
     let cookies = tab.cookie_header(url).await;
     let agent = tab.user_agent().await;
+    download_all(&tab, url, title, found, &cookies, &agent, &progress).await
+}
+
+/// Baixa as páginas achadas, na ordem, com os cookies e o navegador da página.
+async fn download_all(
+    tab: &Tab,
+    url: &str,
+    title: String,
+    found: Vec<String>,
+    cookies: &str,
+    agent: &str,
+    progress: &impl Fn(Stage),
+) -> anyhow::Result<WebChapter> {
     let total = found.len();
     progress(Stage::Downloading { done: 0, total });
     let done = std::sync::atomic::AtomicUsize::new(0);
-    let tab_ref = &tab;
+    let tab_ref = tab;
     let downloads = futures::stream::iter(found.iter().cloned().enumerate())
         .map(|(i, image)| {
-            let cookies = cookies.clone();
-            let agent = agent.clone();
             let done = &done;
-            let progress = &progress;
             async move {
-                let bytes = download(tab_ref, &image, url, &cookies, &agent).await;
+                let bytes = download(tab_ref, &image, url, cookies, agent).await;
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 progress(Stage::Downloading { done: n, total });
                 bytes.map(|b| (i, b))
@@ -187,6 +206,78 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
         title: if title.is_empty() { host } else { title },
         images: images.into_iter().flatten().collect(),
     })
+}
+
+/// O aviso que o "disable-devtool" põe no lugar do capítulo.
+const GUARDED: &str = r#"/developer tools (has been|is) detected|close (the )?devtools?/i.test((document.querySelector('#chapter-content, .reading-content, #readerarea') || document.body).innerText || '')"#;
+
+/// As páginas do capítulo no HTML da página, pedido direto (sem rodar os scripts dela): as `<img>` do
+/// bloco do leitor, com o endereço preguiçoso quando há um.
+async fn pages_in_html(url: &str, cookies: &str, agent: &str) -> anyhow::Result<(String, Vec<String>)> {
+    let html = HTTP
+        .get(url)
+        .header("User-Agent", agent)
+        .header("Cookie", cookies)
+        .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let (title, found) = reader_images(url, &html);
+    if found.is_empty() {
+        bail!("O site esconde as páginas do capítulo do navegador do app, e elas não estão no HTML da página.");
+    }
+    Ok((title, found))
+}
+
+fn reader_images(url: &str, html: &str) -> (String, Vec<String>) {
+    static READER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)id=["']?(chapter-content|readerarea)\b|class=["'][^"']*\breading-content\b"#).unwrap()
+    });
+    static IMG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\b(data-original-src|data-src|data-lazy-src|data-original|data-url|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
+    });
+    static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title>(.*?)</title>").unwrap());
+    let title = TITLE
+        .captures(html)
+        .map(|c| c[1].replace("&#8211;", "–").replace("&amp;", "&").trim().to_string())
+        .unwrap_or_default();
+    let Some(start) = READER.find(html).map(|m| m.start()) else {
+        return (title, Vec::new());
+    };
+    // O bloco do leitor vai até o primeiro trecho sem imagem depois dele (o fim do leitor).
+    let rest = &html[start..];
+    let end = rest.find("</div>").unwrap_or(rest.len());
+    let base = url::Url::parse(url).ok();
+    let mut seen = std::collections::HashSet::new();
+    let found = IMG
+        .find_iter(&rest[..end])
+        .filter_map(|tag| {
+            let mut pick: Option<(usize, String)> = None;
+            for c in ATTR.captures_iter(tag.as_str()) {
+                let rank = match c[1].to_ascii_lowercase().as_str() {
+                    "src" => 1,
+                    _ => 0,
+                };
+                let value = c.get(2).or(c.get(3)).or(c.get(4)).map(|m| m.as_str().trim()).unwrap_or("");
+                if value.is_empty() || value.starts_with("data:") {
+                    continue;
+                }
+                if pick.as_ref().is_none_or(|(r, _)| rank < *r) {
+                    pick = Some((rank, value.to_string()));
+                }
+            }
+            let (_, src) = pick?;
+            let full = match &base {
+                Some(b) => b.join(&src).ok()?.to_string(),
+                None => src,
+            };
+            seen.insert(full.clone()).then_some(full)
+        })
+        .collect();
+    (title, found)
 }
 
 /// Leitores que montam as páginas com script depois de carregar (o do MangaFire: 183 páginas alguns
@@ -404,6 +495,20 @@ fn clean_title(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_in_the_reader_block_of_the_html() {
+        let html = r#"<title>Obra &#8211; Chapter 2</title><img src=/logo.png>
+<div id=chapter-content class="uk-article"><img src=https://mg.x.io/1/2/a-1.jpg alt=1>
+<img data-original-src=https://mg.x.io/1/2/b-2.jpg src=data:image/svg+xml,%3Csvg%3E loading=lazy>
+<img data-src="/c-3.jpg" src="https://x.io/spacer.gif"></div><img src=https://x.io/related-300x400.webp>"#;
+        let (title, found) = super::reader_images("https://x.io/manga/o/chapter-2/", html);
+        assert_eq!(title, "Obra – Chapter 2");
+        assert_eq!(
+            found,
+            ["https://mg.x.io/1/2/a-1.jpg", "https://mg.x.io/1/2/b-2.jpg", "https://x.io/c-3.jpg"]
+        );
+    }
 
     #[test]
     fn order_of_pages_seen_while_scrolling() {
