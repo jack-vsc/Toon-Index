@@ -689,13 +689,16 @@ async function readPageChapters(url: string): Promise<{ title: string | null; ch
     }
     // Read before the list's pages, which can take the window to other addresses.
     const { title } = (await w.webContents.executeJavaScript(PAGE_DETAILS).catch(() => ({ title: '' }))) as { title: string }
+    // Links are of the address the page opened at: a site that changed its name sends the old one to
+    // the new (mediocrescan.com -> laranjatoons.com), and the chapters are on the new one.
+    const base = w.webContents.getURL() || url
     // Long lists come a page at a time (numbered pages, "next" links, or buttons that swap the list in
     // place): every page is read until one adds no chapter.
     const seen = new Map<string, PageLink>()
     let found = 0
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
       for (const link of await pageLinks(w)) seen.set(link.href, link)
-      const count = chapterLinks(url, [...seen.values()]).length
+      const count = chapterLinks(base, [...seen.values()]).length
       if (page > 1 && count <= found) break
       found = count
       const before = await listSignature(w)
@@ -710,7 +713,7 @@ async function readPageChapters(url: string): Promise<{ title: string | null; ch
     }
     // The page's language: a scan already in Portuguese is downloaded, not translated.
     const language = ((await w.webContents.executeJavaScript('document.documentElement.lang || ""').catch(() => '')) as string) || null
-    return { title: workTitle(title), chapters: fillChapterGaps(chapterLinks(url, [...seen.values()])), language }
+    return { title: workTitle(title), chapters: fillChapterGaps(chapterLinks(base, [...seen.values()])), language }
   })
 }
 

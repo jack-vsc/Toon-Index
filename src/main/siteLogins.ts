@@ -59,7 +59,9 @@ const LOGIN_PATH = /\/(entrar|login|signin|sign-in|auth)(\/|$|\?)/i
  */
 export async function signInIfAsked(win: BrowserWindow, url: string, load: (url: string) => Promise<void>): Promise<boolean> {
   if (win.isDestroyed() || !LOGIN_PATH.test(new URL(win.webContents.getURL()).pathname + new URL(win.webContents.getURL()).search)) return false
-  const login = loginFor(win.webContents.getURL())
+  // A site that changed its name sends the old address to the new one's login (mediocrescan.com ->
+  // laranjatoons.com): the account saved under the old name counts where the site itself sent.
+  const login = loginFor(win.webContents.getURL()) ?? loginFor(url)
   if (!login) return false
   const sent = (await win.webContents.executeJavaScript(`(async () => {
     const shown = (el) => el && el.getClientRects().length > 0
