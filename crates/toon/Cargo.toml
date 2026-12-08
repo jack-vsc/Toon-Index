@@ -25,6 +25,7 @@ futures.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 image.workspace = true
+url.workspace = true
 parking_lot.workspace = true
 async-trait = "0.1"
 eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow", "persistence"] }

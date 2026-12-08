@@ -4754,6 +4754,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "url",
  "uuid",
  "windows 0.61.3",
  "winresource",

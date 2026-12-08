@@ -17,7 +17,9 @@ use crate::engine::{self, Engine};
 use crate::tasks::Pending;
 
 mod panels;
+mod reader;
 pub mod theme;
+mod work;
 
 const ACCENT: Color32 = theme::ACCENT;
 
@@ -42,7 +44,15 @@ pub struct App {
     shelf: Option<Shelf>,
     selected: Option<String>,
     covers: HashMap<String, Option<TextureHandle>>,
-    reader: Option<Reader>,
+    reader: Option<reader::Reader>,
+    /// Largura das páginas no leitor, em % da janela.
+    zoom: u32,
+    /// Tela cheia no leitor: sem barra lateral nem barra de baixo.
+    immersive: bool,
+    next_chapters: Option<Pending<Result<String, String>>>,
+    chapter_query: String,
+    oldest_first: bool,
+    full_synopsis: bool,
     selected_entry: Option<String>,
     refreshing: Option<Pending<Result<(), String>>>,
     history: Option<Vec<toon_core::history::HistoryWork>>,
@@ -73,14 +83,6 @@ pub struct App {
     logo: Option<TextureHandle>,
 }
 
-/// O capítulo aberto: as páginas, decodificadas aos poucos.
-struct Reader {
-    title: String,
-    pages: Pending<Result<Vec<image::RgbaImage>, String>>,
-    textures: Vec<TextureHandle>,
-    error: Option<String>,
-}
-
 impl App {
     pub fn new(
         cc: &eframe::CreationContext,
@@ -102,6 +104,12 @@ impl App {
             selected: None,
             covers: HashMap::new(),
             reader: None,
+            zoom: 60,
+            immersive: false,
+            next_chapters: None,
+            chapter_query: String::new(),
+            oldest_first: false,
+            full_synopsis: false,
             selected_entry: None,
             refreshing: None,
             history: None,
@@ -162,41 +170,59 @@ impl eframe::App for App {
             self.queue = jobs::queue();
         }
         self.challenge_bar(ctx);
-        self.sidebar(ctx);
-        egui::TopBottomPanel::bottom("status")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-                    .inner_margin(egui::Margin::symmetric(16, 6)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let status = self.engine.status.lock().clone();
-                    ui.label(
-                        RichText::new(if self.notice.is_empty() {
-                            status
-                        } else {
-                            self.notice.clone()
-                        })
-                        .color(theme::MUTED),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.engine.is_checking() {
-                            ui.spinner();
-                        } else if ui.small_button("Procurar capítulos novos").clicked() {
-                            let engine = self.engine.clone();
-                            self.runtime
-                                .spawn(async move { engine::check_now(&engine).await });
-                        }
+        let reading = self.tab == Tab::Library && self.reader.is_some();
+        if self.immersive && !reading {
+            self.set_immersive(ctx, false);
+        }
+        if !self.immersive {
+            self.sidebar(ctx);
+        }
+        if !self.immersive {
+            egui::TopBottomPanel::bottom("status")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
+                        .inner_margin(egui::Margin::symmetric(16, 6)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let status = self.engine.status.lock().clone();
+                        ui.label(
+                            RichText::new(if self.notice.is_empty() {
+                                status
+                            } else {
+                                self.notice.clone()
+                            })
+                            .color(theme::MUTED),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.engine.is_checking() {
+                                ui.spinner();
+                            } else if ui.small_button("Procurar capítulos novos").clicked() {
+                                let engine = self.engine.clone();
+                                self.runtime
+                                    .spawn(async move { engine::check_now(&engine).await });
+                            }
+                        });
                     });
                 });
-            });
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
-                    .inner_margin(egui::Margin::symmetric(32, 24)),
+                    .fill(if reading {
+                        Color32::from_rgb(0x0e, 0x0e, 0x10)
+                    } else {
+                        theme::BG
+                    })
+                    .inner_margin(if self.immersive {
+                        egui::Margin::ZERO
+                    } else if reading {
+                        egui::Margin::symmetric(20, 14)
+                    } else {
+                        egui::Margin::symmetric(32, 24)
+                    }),
             )
             .show(ctx, |ui| match self.tab {
                 Tab::Library => self.library(ui, ctx),
@@ -229,6 +255,36 @@ impl App {
             if tab == "obra" && self.selected.is_none() {
                 self.selected = self.works.first().map(|w| w.id.clone());
             }
+            // "obra:<nome>" abre essa obra; "leitor:<nome>" abre o capítulo mais novo dela no PC.
+            if let Some((kind, name)) = tab.split_once(':')
+                && self.selected.is_none()
+            {
+                let name = toon_core::names::normalize_name(name);
+                let found = self.works.iter().find(|w| {
+                    w.names
+                        .iter()
+                        .any(|n| toon_core::names::normalize_name(n).contains(&name))
+                });
+                self.selected = found.map(|w| w.id.clone());
+                if kind == "leitor-v" {
+                    self.settings.reader_mode = settings::ReaderMode::Scroll;
+                }
+                if kind.starts_with("leitor")
+                    && let Some(id) = self.selected.clone()
+                    && let Some(e) = self
+                        .entries
+                        .iter()
+                        .filter(|e| e.work_id == id)
+                        .max_by(|a, b| {
+                            a.chapter
+                                .unwrap_or(0.0)
+                                .total_cmp(&b.chapter.unwrap_or(0.0))
+                        })
+                        .cloned()
+                {
+                    self.open_reader(ctx, &e);
+                }
+            }
         }
         let shot = ctx.input(|i| {
             i.raw.events.iter().find_map(|e| {
@@ -248,7 +304,12 @@ impl App {
             // Fecha de verdade, sem ir para a bandeja.
             crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if ctx.input(|i| i.time) > 4.0 {
+        } else if ctx.input(|i| i.time)
+            > std::env::var("TOON_SHOT_DELAY")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(4.0)
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
         ctx.request_repaint();
@@ -458,17 +519,6 @@ impl App {
             .and_then(|id| self.works.iter().find(|w| &w.id == id))
             .cloned()
         {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("← Biblioteca").color(theme::MUTED))
-                        .frame(false),
-                )
-                .clicked()
-            {
-                self.selected = None;
-                return;
-            }
-            ui.add_space(8.0);
             return self.work_panel(ui, ctx, &work, &records);
         }
         let filter = toon_core::names::normalize_name(&self.filter);
@@ -667,324 +717,5 @@ impl App {
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
-    }
-
-    fn work_panel(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        work: &Work,
-        records: &[reading::Record],
-    ) {
-        // A ficha da obra num painel, com a capa ao lado, como a página da obra na versão em Electron.
-        let cover = self.cover(ctx, work);
-        egui::Frame::new()
-            .fill(theme::PANEL)
-            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER))
-            .corner_radius(egui::CornerRadius::same(16))
-            .inner_margin(egui::Margin::same(26))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    let poster = Vec2::new(190.0, 285.0);
-                    match &cover {
-                        Some(t) => {
-                            ui.add(
-                                egui::Image::new((t.id(), poster))
-                                    .uv(cover_uv(t.size_vec2(), poster))
-                                    .corner_radius(egui::CornerRadius::same(8)),
-                            );
-                        }
-                        None => {
-                            let (rect, _) = ui.allocate_exact_size(poster, egui::Sense::hover());
-                            ui.painter().rect_filled(
-                                rect,
-                                egui::CornerRadius::same(8),
-                                theme::PANEL_2,
-                            );
-                        }
-                    }
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        ui.label(theme::heading(display_name(work.name()), 32.0));
-                        if work.names.len() > 1 {
-                            ui.label(
-                                RichText::new(work.names[1..].join(" · ")).color(theme::MUTED),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        let mut tags: Vec<String> = Vec::new();
-                        if let Some(info) = &work.info {
-                            tags.extend(info.status.clone());
-                            tags.extend(info.year.map(|y| y.to_string()));
-                            tags.extend(info.tags.clone().unwrap_or_default());
-                        }
-                        if work.favorite {
-                            tags.insert(0, "★ Favorita".into());
-                        }
-                        if !tags.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                for t in &tags {
-                                    egui::Frame::new()
-                                        .fill(Color32::from_white_alpha(26))
-                                        .corner_radius(egui::CornerRadius::same(5))
-                                        .inner_margin(egui::Margin::symmetric(8, 3))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(t.to_uppercase())
-                                                    .family(egui::FontFamily::Monospace)
-                                                    .size(11.0)
-                                                    .color(theme::TEXT),
-                                            );
-                                        });
-                                }
-                            });
-                            ui.add_space(6.0);
-                        }
-                        if let Some(synopsis) = work.info.as_ref().and_then(|i| i.synopsis.clone())
-                        {
-                            ui.label(RichText::new(synopsis).color(Color32::from_gray(0xd6)));
-                            ui.add_space(6.0);
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            let mut shelf = work.shelf;
-                            egui::ComboBox::from_id_salt("shelf")
-                                .selected_text(shelf.map_or("Sem lista", |s| s.label()))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut shelf, None, "Sem lista");
-                                    for s in Shelf::ALL {
-                                        ui.selectable_value(&mut shelf, Some(s), s.label());
-                                    }
-                                });
-                            if shelf != work.shelf {
-                                let _ = library::set_work_shelf(&work.id, Some(shelf), None);
-                                self.reload();
-                            }
-                            if ui
-                                .button(if work.favorite {
-                                    "★ Favorita"
-                                } else {
-                                    "☆ Favoritar"
-                                })
-                                .clicked()
-                            {
-                                let _ =
-                                    library::set_work_shelf(&work.id, None, Some(!work.favorite));
-                                self.reload();
-                            }
-                            if let Some(source) = work.sources().first()
-                                && ui.button("Abrir no site").clicked()
-                            {
-                                let _ = open::that(source);
-                            }
-                            if let Some(done) = self.refreshing.as_ref().and_then(Pending::take) {
-                                self.refreshing = None;
-                                self.notice = match done {
-                                    Ok(()) => "Dados da obra atualizados.".into(),
-                                    Err(e) => e,
-                                };
-                                self.covers.remove(&work.id);
-                                self.reload();
-                            }
-                            if self.refreshing.is_some() {
-                                ui.spinner();
-                            } else if ui.button("Atualizar dados").clicked() {
-                                let id = work.id.clone();
-                                self.refreshing =
-                                    Some(Pending::spawn(&self.runtime, ctx, async move {
-                                        toon_web::details::refresh_work(&id)
-                                            .await
-                                            .map(|_| ())
-                                            .map_err(|e| e.to_string())
-                                    }));
-                            }
-                            let mut auto = work.auto;
-                            egui::ComboBox::from_id_salt("auto")
-                                .selected_text(match auto {
-                                    None => "Capítulo novo: só avisar",
-                                    Some(toon_core::works::Auto::Translate) => {
-                                        "Capítulo novo: traduzir"
-                                    }
-                                    Some(toon_core::works::Auto::Download) => {
-                                        "Capítulo novo: baixar"
-                                    }
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut auto, None, "Só avisar");
-                                    ui.selectable_value(
-                                        &mut auto,
-                                        Some(toon_core::works::Auto::Translate),
-                                        "Traduzir sozinho",
-                                    );
-                                    ui.selectable_value(
-                                        &mut auto,
-                                        Some(toon_core::works::Auto::Download),
-                                        "Baixar sozinho",
-                                    );
-                                });
-                            if auto != work.auto {
-                                let _ = library::set_work_auto(&work.id, auto);
-                                self.reload();
-                            }
-                        });
-                    });
-                });
-            });
-        ui.add_space(22.0);
-        ui.label(theme::heading("Capítulos", 20.0));
-        ui.add_space(8.0);
-        let mut entries: Vec<Entry> = self
-            .entries
-            .iter()
-            .filter(|e| e.work_id == work.id)
-            .cloned()
-            .collect();
-        entries.sort_by(|a, b| {
-            b.chapter
-                .unwrap_or(0.0)
-                .total_cmp(&a.chapter.unwrap_or(0.0))
-        });
-        let read: Vec<f64> = records
-            .iter()
-            .filter(|r| r.work_id == work.id && r.status == ReadStatus::Read)
-            .map(|r| r.chapter)
-            .collect();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for e in entries {
-                ui.horizontal(|ui| {
-                    let number = e
-                        .chapter
-                        .map(jobs::number_text)
-                        .unwrap_or_else(|| "?".into());
-                    let done = e.chapter.is_some_and(|c| read.contains(&c));
-                    let label = format!(
-                        "{} {number}",
-                        if work.is_volumes() {
-                            "Volume"
-                        } else {
-                            "Capítulo"
-                        }
-                    );
-                    ui.label(if done {
-                        RichText::new(label).weak()
-                    } else {
-                        RichText::new(label).strong()
-                    });
-                    ui.label(
-                        RichText::new(if e.downloaded() {
-                            "baixado".to_string()
-                        } else {
-                            format!("traduzido · {}", e.model)
-                        })
-                        .weak(),
-                    );
-                    if ui.button("Ler").clicked() {
-                        self.open_reader(ctx, &e);
-                    }
-                    if ui.button("PDF").clicked() {
-                        let _ = open::that(e.pdf(true));
-                    }
-                    if let Some(c) = e.chapter {
-                        if done {
-                            if ui.small_button("Não lido").clicked() {
-                                let _ = reading::forget(&work.id, Some(&[c]));
-                            }
-                        } else if ui.small_button("Lido").clicked() {
-                            let _ = reading::mark_read(&work.id, &[c]);
-                        }
-                    }
-                    if ui.small_button("Apagar").clicked() {
-                        let _ = library::delete_from_library(&e.id);
-                        self.reload();
-                    }
-                });
-            }
-        });
-    }
-
-    fn open_reader(&mut self, ctx: &egui::Context, e: &Entry) {
-        let path = e.pdf(true);
-        let pages = Pending::spawn(&self.runtime, ctx, async move {
-            tokio::task::spawn_blocking(move || -> Result<Vec<image::RgbaImage>, String> {
-                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                let pages = toon_page::pdf::read_pages(&bytes).map_err(|e| e.to_string())?;
-                // Lido na largura de uma tela: imagens enormes não cabem numa textura.
-                Ok(pages
-                    .into_iter()
-                    .map(|p| {
-                        p.image
-                            .resize(900, 16_000, image::imageops::FilterType::Triangle)
-                            .to_rgba8()
-                    })
-                    .collect())
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-        });
-        let _ = reading::read_in_app(&e.id, 0.0, None);
-        self.reader = Some(Reader {
-            title: e.title.clone(),
-            pages,
-            textures: Vec::new(),
-            error: None,
-        });
-        self.selected_entry = Some(e.id.clone());
-    }
-
-    fn reader_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(reader) = self.reader.as_mut() else {
-            return;
-        };
-        if let Some(result) = reader.pages.take() {
-            match result {
-                Ok(images) => {
-                    reader.textures = images
-                        .iter()
-                        .enumerate()
-                        .map(|(i, img)| texture(ctx, &format!("page{i}"), img))
-                        .collect()
-                }
-                Err(e) => reader.error = Some(e),
-            }
-        }
-        let mut close = false;
-        ui.horizontal(|ui| {
-            if ui.button("← Voltar").clicked() {
-                close = true;
-            }
-            ui.heading(&reader.title);
-        });
-        if let Some(e) = &reader.error {
-            ui.colored_label(theme::ERR, e);
-        } else if reader.textures.is_empty() {
-            ui.spinner();
-        }
-        let mut finished = false;
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let width = ui.available_width().min(900.0);
-                ui.vertical_centered(|ui| {
-                    for t in &reader.textures {
-                        let size = t.size_vec2();
-                        ui.add(egui::Image::new((
-                            t.id(),
-                            Vec2::new(width, size.y * width / size.x),
-                        )));
-                    }
-                    if !reader.textures.is_empty() {
-                        let end = ui.label(RichText::new("Fim do capítulo").weak());
-                        finished = ui.is_rect_visible(end.rect);
-                    }
-                });
-            });
-        if finished && let Some(id) = &self.selected_entry {
-            let _ = reading::read_in_app(id, 1.0, None);
-        }
-        if close {
-            self.reader = None;
-            self.reload();
-        }
     }
 }
