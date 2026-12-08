@@ -457,16 +457,55 @@ async fn find_mangadex_id(work: &Work) -> Option<String> {
     None
 }
 
+/// O resultado da busca que é a obra com esse nome: o mesmo nome (ou outro nome dela igual), senão um
+/// bem parecido. Nunca "o primeiro que vier", que traria a capa de outra obra.
+fn pick_by_name<'a>(name: &str, results: &'a [Match]) -> Option<&'a Match> {
+    results
+        .iter()
+        .find(|m| same_name(&m.title, name) || m.alt_names.iter().any(|a| same_name(a, name)))
+        .or_else(|| {
+            results
+                .iter()
+                .find(|m| is_likely_same_work(&[name.to_string()], m))
+        })
+}
+
 /// "Atualizar dados": capa, nome mostrado, sinopse, gêneros, situação e ano pelo MangaDex; o que ele
 /// não tiver (ou tudo, para obras que ele não tem), pela página da obra no site dos capítulos.
 pub async fn refresh_work(work_id: &str) -> anyhow::Result<Vec<Work>> {
-    let work = library::list_works()
+    refresh_work_by(work_id, None).await
+}
+
+/// "Atualizar dados" procurando a obra no MangaDex por um nome escolhido (o principal ou outro): o
+/// link do MangaDex que a obra tinha, quando era de outra obra, dá lugar ao achado.
+pub async fn refresh_work_by(work_id: &str, name: Option<&str>) -> anyhow::Result<Vec<Work>> {
+    let mut work = library::list_works()
         .into_iter()
         .find(|w| w.id == work_id)
         .ok_or_else(|| anyhow::anyhow!("Obra não encontrada."))?;
-    let dex = match work.sources().iter().find_map(|s| mangadex_id(s)) {
-        Some(id) => Some(id),
-        None => find_mangadex_id(&work).await,
+    let dex = match name {
+        Some(name) => {
+            let results = catalog::search_mangadex(name).await?;
+            let Some(found) = pick_by_name(name, &results).and_then(|m| mangadex_id(&m.url)) else {
+                anyhow::bail!("Nada no MangaDex com o nome \"{name}\". Tente outro nome da obra.");
+            };
+            // O link antigo do MangaDex era de outra obra: sai, e o achado entra no lugar.
+            let others: Vec<String> = work
+                .sources()
+                .iter()
+                .filter(|s| mangadex_id(s).is_none_or(|id| id == found))
+                .cloned()
+                .collect();
+            if others.len() != work.sources().len() {
+                library::save_work_sources(&work.id, others.clone())?;
+                work.sources = (!others.is_empty()).then_some(others);
+            }
+            Some(found)
+        }
+        None => match work.sources().iter().find_map(|s| mangadex_id(s)) {
+            Some(id) => Some(id),
+            None => find_mangadex_id(&work).await,
+        },
     };
     let details = match &dex {
         Some(id) => mangadex_details(id).await.ok(),

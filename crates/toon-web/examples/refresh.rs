@@ -1,8 +1,10 @@
-//! "Atualizar dados" de uma obra. Uso: `refresh <id da obra>` (use TOON_DATA_DIR para uma cópia).
+//! "Atualizar dados" de uma obra. Uso: `refresh <id da obra> [nome para procurar no MangaDex]` (use
+//! TOON_DATA_DIR para uma cópia).
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let id = std::env::args().nth(1).expect("informe o id da obra");
-    let works = toon_web::details::refresh_work(&id).await?;
+    let name = std::env::args().nth(2);
+    let works = toon_web::details::refresh_work_by(&id, name.as_deref()).await?;
     let w = works.iter().find(|w| w.id == id).unwrap();
     let info = w.info.clone().unwrap_or_default();
     println!(

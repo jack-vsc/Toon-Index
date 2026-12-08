@@ -460,11 +460,22 @@ pub fn apply_catalog(work_id: &str, found: CatalogFound) -> anyhow::Result<Vec<W
             .collect();
         // Nomes muito curtos ("Item") pegariam capítulos de outras obras.
         let mut work = works[at].clone();
+        let chosen = work.names.first().cloned();
         for n in found.names.iter().filter(|n| {
             let k = normalize_name(n);
             k.chars().count() >= 4 && !taken.contains(&k)
         }) {
             work = with_name(work, n);
+        }
+        // O nome escolhido à mão continua na frente, mesmo com um nome mais comprido que começa igual
+        // ("Ao Ashi" não vira "Ao Ashi - Playmaker").
+        if work.named_by_hand
+            && let Some(name) = chosen
+            && let Some(i) = work.names.iter().position(|n| *n == name)
+            && i > 0
+        {
+            work.names.remove(i);
+            work.names.insert(0, name);
         }
         let mut sources = work.sources.clone().unwrap_or_default();
         for s in &found.sources {
