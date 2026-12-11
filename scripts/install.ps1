@@ -24,6 +24,9 @@ $links = @(
   (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Toon Index.lnk'),
   (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Toon Index.lnk')
 )
+# O atalho "Electron" do Menu Iniciar (de quando a versão em Electron era a principal) também abre esta.
+$electron = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Electron.lnk'
+if (Test-Path $electron) { $links += $electron }
 foreach ($path in $links) {
   $link = $shell.CreateShortcut($path)
   $link.TargetPath = $exe
