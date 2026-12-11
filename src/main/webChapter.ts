@@ -77,7 +77,7 @@ export async function fetchWebChapter(url: string, sender: WebContents): Promise
     }
     await untilPagesBuilt(win, job)
     await fromTheTop(win, job)
-    await scrollToBottom(win, job, collect)
+    await scrollToBottom(win, job, collect, () => (found.urls = []))
     const last = (await win.webContents.executeJavaScript(COLLECT)) as { title: string; urls: string[] }
     // A page that keeps them all is read as it is at the end: an image swapped for a sharper one while
     // scrolling would otherwise come twice.
@@ -344,14 +344,31 @@ async function fromTheTop(win: BrowserWindow, job: { cancelled: boolean }): Prom
 }
 
 /** Scrolls down a screen at a time until the page stops growing, so lazy images get their address. */
-async function scrollToBottom(win: BrowserWindow, job: { cancelled: boolean }, onStep: () => Promise<void>): Promise<void> {
+async function scrollToBottom(
+  win: BrowserWindow,
+  job: { cancelled: boolean },
+  onStep: () => Promise<void>,
+  onJump: () => void
+): Promise<void> {
   let lastHeight = 0
   let still = 0
+  let lastY = (await win.webContents.executeJavaScript('Math.round(window.scrollY)')) as number
   for (let step = 0; step < 600 && still < 6; step++) {
     check(job)
-    const { height, bottom } = (await win.webContents.executeJavaScript(
-      `(() => { window.scrollBy(0, Math.round(window.innerHeight * 0.9)); const h = document.documentElement.scrollHeight; return { height: h, bottom: window.scrollY + window.innerHeight >= h - 4 } })()`
-    )) as { height: number; bottom: boolean }
+    const { height, bottom, before, after, screen } = (await win.webContents.executeJavaScript(
+      `(() => { const before = Math.round(window.scrollY); window.scrollBy(0, Math.round(window.innerHeight * 0.9)); const h = document.documentElement.scrollHeight; return { height: h, bottom: window.scrollY + window.innerHeight >= h - 4, before, after: Math.round(window.scrollY), screen: window.innerHeight } })()`
+    )) as { height: number; bottom: boolean; before: number; after: number; screen: number }
+    // The reader jumped far on its own (MangaFire goes back to where the account stopped, seconds after
+    // opening, with the scrolling already started): back to the top, the pages seen so far dropped.
+    if (before > lastY + screen * 3) {
+      await win.webContents.executeJavaScript('(window.scrollTo(0, 0), 0)')
+      await sleep(400)
+      lastY = 0
+      still = 0
+      onJump()
+      continue
+    }
+    lastY = after
     still = bottom && height === lastHeight ? still + 1 : 0
     lastHeight = height
     await sleep(bottom ? 400 : 120)
