@@ -281,7 +281,11 @@ if (process.env.MI_USER_DATA) app.setPath('userData', process.env.MI_USER_DATA)
 else app.setPath('userData', join(app.getPath('appData'), 'Manga Index'))
 
 // One copy at a time: opening it again (the desktop shortcut) shows the one already in the background.
-const primary = singleInstance(() => mainWindow)
+// Opened in the background (by Windows at sign-in, or reopening the apps from before a restart): the
+// Rust app is the main one and is the one that stays on for the phone; this version only opens when
+// asked to, with its window.
+const backgroundOnly = startedHidden && !process.env.MI_BACKGROUND_TEST
+const primary = !backgroundOnly && singleInstance(() => mainWindow)
 if (!primary) app.quit()
 
 app.whenReady().then(() => {
