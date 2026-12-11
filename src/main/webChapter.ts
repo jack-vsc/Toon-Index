@@ -272,6 +272,10 @@ async function passChallenge(
   let shown = false
   while (await challenged()) {
     check(job)
+    if (await isBlocked(win)) {
+      if (shown) win.hide()
+      throw new Error('O site bloqueou o acesso deste PC por um tempo. Tente de novo mais tarde.')
+    }
     if (!shown && Date.now() - started > CHALLENGE_WAIT_MS) {
       shown = true
       progress({ stage: 'challenge' })
@@ -291,6 +295,16 @@ export async function isChallenged(win: BrowserWindow): Promise<boolean> {
     !win.isDestroyed() &&
     ((await win.webContents.executeJavaScript(
       `/just a moment|um momento|attention required|verify you are human|checking your browser/i.test(document.title + ' ' + (document.body?.innerText ?? '').slice(0, 400))`
+    )) as boolean)
+  )
+}
+
+/** Cloudflare blocked the access ("Sorry, you have been blocked"): nothing to click, only to wait. */
+async function isBlocked(win: BrowserWindow): Promise<boolean> {
+  return (
+    !win.isDestroyed() &&
+    ((await win.webContents.executeJavaScript(
+      `/you have been blocked|you are unable to access|você foi bloqueado/i.test((document.body?.innerText ?? '').slice(0, 400))`
     )) as boolean)
   )
 }
