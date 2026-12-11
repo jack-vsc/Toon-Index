@@ -10,6 +10,7 @@ use anyhow::{Context, anyhow, bail};
 use chromiumoxide::cdp::browser_protocol::browser::{
     Bounds, GetWindowForTargetParams, SetWindowBoundsParams, WindowState,
 };
+use chromiumoxide::cdp::browser_protocol::target::{CloseTargetParams, GetTargetsParams, TargetId};
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::{Browser, Page};
 use futures::StreamExt;
@@ -53,10 +54,54 @@ async fn browser() -> anyhow::Result<std::sync::Arc<Browser>> {
         return Ok(b.clone());
     }
     let b = std::sync::Arc::new(connect().await?);
+    // O navegador continua aberto quando o app fecha: as abas da vez anterior (uma verificação que
+    // ninguém resolveu, um capítulo pela metade) ficariam abertas para sempre, voltando ao site.
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    let mut first = false;
+    FIRST.call_once(|| first = true);
+    if first {
+        close_leftovers(&b).await;
+    }
     close_popups(b.clone()).await;
     crate::taskbar::keep_hidden();
     *slot = Some(b.clone());
     Ok(b)
+}
+
+/// Fecha as abas que sobraram de quando o app estava aberto antes (fica uma em branco, para o
+/// navegador não fechar).
+async fn close_leftovers(browser: &Browser) {
+    let Ok(Ok(targets)) = tokio::time::timeout(
+        Duration::from_secs(10),
+        browser.execute(GetTargetsParams::default()),
+    )
+    .await
+    else {
+        return;
+    };
+    let mut closed = 0;
+    for t in &targets.result.target_infos {
+        if t.r#type != "page" || t.url == "about:blank" {
+            continue;
+        }
+        if close_target(browser, t.target_id.clone()).await {
+            closed += 1;
+        }
+    }
+    if closed > 0 {
+        tracing::info!("fechei {closed} abas que sobraram da vez anterior");
+    }
+}
+
+/// Fecha a aba pelo navegador, sem esperar a página: uma verificação travada não segura o
+/// fechamento.
+async fn close_target(browser: &Browser, id: TargetId) -> bool {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        browser.execute(CloseTargetParams::new(id)),
+    )
+    .await
+    .is_ok_and(|r| r.is_ok())
 }
 
 /// Janelas que os sites abrem sozinhos (anúncios ao clicar na página) são fechadas na hora: elas
@@ -376,9 +421,15 @@ impl Tab {
 
 impl Drop for Tab {
     fn drop(&mut self) {
-        let page = self.page.clone();
-        tokio::spawn(async move {
-            let _ = page.close().await;
+        let id = self.page.target_id().clone();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            match browser().await {
+                Ok(b) if close_target(&b, id.clone()).await => {}
+                _ => tracing::warn!("não consegui fechar a aba {id:?}"),
+            }
         });
     }
 }
