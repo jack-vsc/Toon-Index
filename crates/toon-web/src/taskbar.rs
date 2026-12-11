@@ -27,6 +27,20 @@ pub fn show_at(left: i64) {
     let _ = left;
 }
 
+/// Um clique de mouse de verdade no ponto `(x, y)` da tela (em pixels), na janela do navegador do
+/// app que está ali: ela fica por cima de tudo durante o clique, e o cursor volta para onde
+/// estava. `action` é "tap", "down" ou "up". É o toque da pessoa no celular chegando ao PC como se
+/// ela estivesse no mouse, igual a um acesso remoto.
+pub fn real_click(x: i32, y: i32, near_left: i32, action: &str) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    return imp::real_click(x, y, near_left, action);
+    #[cfg(not(windows))]
+    {
+        let _ = (x, y, near_left, action);
+        anyhow::bail!("clique de verdade só no Windows")
+    }
+}
+
 /// De tempos em tempos, para as janelas novas que o navegador abre.
 pub fn keep_hidden() {
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -76,6 +90,87 @@ mod imp {
         for (w, left) in found {
             f(HWND(w as *mut _), left);
         }
+    }
+
+    pub fn real_click(x: i32, y: i32, near_left: i32, action: &str) -> anyhow::Result<()> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
+            SetForegroundWindow, SetWindowPos,
+        };
+        // A janela do app que tem o ponto: a mais perto de onde ela foi posta, porque o Edge ou o
+        // Chrome da pessoa podem estar no mesmo lugar.
+        let mut best: Option<(HWND, i64)> = None;
+        each_browser_window(|w, left| {
+            let mut r = RECT::default();
+            if unsafe { GetWindowRect(w, &mut r) }.is_err()
+                || x < r.left
+                || x >= r.right
+                || y < r.top
+                || y >= r.bottom
+            {
+                return;
+            }
+            let distance = (left - near_left as i64).abs();
+            if best.is_none_or(|(_, d)| distance < d) {
+                best = Some((w, distance));
+            }
+        });
+        let (window, _) =
+            best.ok_or_else(|| anyhow::anyhow!("a janela da verificação não está na tela"))?;
+        let send = |flags: MOUSE_EVENT_FLAGS| {
+            let input = INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            };
+            unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        };
+        unsafe {
+            let mut before = POINT::default();
+            let _ = GetCursorPos(&mut before);
+            let _ = SetWindowPos(
+                window,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE,
+            );
+            let _ = SetForegroundWindow(window);
+            let _ = SetCursorPos(x, y);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            if matches!(action, "tap" | "down") {
+                send(MOUSEEVENTF_LEFTDOWN);
+            }
+            if action == "tap" {
+                std::thread::sleep(std::time::Duration::from_millis(90));
+            }
+            if matches!(action, "tap" | "up") {
+                send(MOUSEEVENTF_LEFTUP);
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let _ = SetWindowPos(
+                    window,
+                    Some(HWND_NOTOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE,
+                );
+                let _ = SetCursorPos(before.x, before.y);
+            }
+        }
+        Ok(())
     }
 
     pub fn set_tool_window(w: HWND, tool: bool) {

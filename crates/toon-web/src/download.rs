@@ -134,7 +134,10 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
         // O leitor pulou sozinho para longe (o MangaFire volta para onde a conta parou, segundos
         // depois de abrir, já com a rolagem começada): de volta ao topo, para não pular páginas.
         if step.before > last_y + step.screen * 3 {
-            tracing::info!("o leitor pulou de {last_y} para {}: de volta ao topo", step.before);
+            tracing::info!(
+                "o leitor pulou de {last_y} para {}: de volta ao topo",
+                step.before
+            );
             let _: serde_json::Value = tab.eval("(window.scrollTo(0, 0), 0)").await?;
             tokio::time::sleep(Duration::from_millis(400)).await;
             tab.frame().await;
@@ -230,7 +233,11 @@ const GUARDED: &str = r#"/developer tools (has been|is) detected|close (the )?de
 
 /// As páginas do capítulo no HTML da página, pedido direto (sem rodar os scripts dela): as `<img>` do
 /// bloco do leitor, com o endereço preguiçoso quando há um.
-async fn pages_in_html(url: &str, cookies: &str, agent: &str) -> anyhow::Result<(String, Vec<String>)> {
+async fn pages_in_html(
+    url: &str,
+    cookies: &str,
+    agent: &str,
+) -> anyhow::Result<(String, Vec<String>)> {
     let html = HTTP
         .get(url)
         .header("User-Agent", agent)
@@ -243,23 +250,34 @@ async fn pages_in_html(url: &str, cookies: &str, agent: &str) -> anyhow::Result<
         .await?;
     let (title, found) = reader_images(url, &html);
     if found.is_empty() {
-        bail!("O site esconde as páginas do capítulo do navegador do app, e elas não estão no HTML da página.");
+        bail!(
+            "O site esconde as páginas do capítulo do navegador do app, e elas não estão no HTML da página."
+        );
     }
     Ok((title, found))
 }
 
 fn reader_images(url: &str, html: &str) -> (String, Vec<String>) {
     static READER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)id=["']?(chapter-content|readerarea)\b|class=["'][^"']*\breading-content\b"#).unwrap()
+        Regex::new(
+            r#"(?i)id=["']?(chapter-content|readerarea)\b|class=["'][^"']*\breading-content\b"#,
+        )
+        .unwrap()
     });
     static IMG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<img\b[^>]*>").unwrap());
     static ATTR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)\b(data-original-src|data-src|data-lazy-src|data-original|data-url|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
     });
-    static TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<title>(.*?)</title>").unwrap());
+    static TITLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<title>(.*?)</title>").unwrap());
     let title = TITLE
         .captures(html)
-        .map(|c| c[1].replace("&#8211;", "–").replace("&amp;", "&").trim().to_string())
+        .map(|c| {
+            c[1].replace("&#8211;", "–")
+                .replace("&amp;", "&")
+                .trim()
+                .to_string()
+        })
         .unwrap_or_default();
     let Some(start) = READER.find(html).map(|m| m.start()) else {
         return (title, Vec::new());
@@ -278,7 +296,12 @@ fn reader_images(url: &str, html: &str) -> (String, Vec<String>) {
                     "src" => 1,
                     _ => 0,
                 };
-                let value = c.get(2).or(c.get(3)).or(c.get(4)).map(|m| m.as_str().trim()).unwrap_or("");
+                let value = c
+                    .get(2)
+                    .or(c.get(3))
+                    .or(c.get(4))
+                    .map(|m| m.as_str().trim())
+                    .unwrap_or("");
                 if value.is_empty() || value.starts_with("data:") {
                     continue;
                 }
@@ -523,7 +546,11 @@ mod tests {
         assert_eq!(title, "Obra – Chapter 2");
         assert_eq!(
             found,
-            ["https://mg.x.io/1/2/a-1.jpg", "https://mg.x.io/1/2/b-2.jpg", "https://x.io/c-3.jpg"]
+            [
+                "https://mg.x.io/1/2/a-1.jpg",
+                "https://mg.x.io/1/2/b-2.jpg",
+                "https://x.io/c-3.jpg"
+            ]
         );
     }
 

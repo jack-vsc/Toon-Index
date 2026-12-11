@@ -131,6 +131,11 @@ pub async fn frame(id: &str) -> anyhow::Result<Vec<u8>> {
 /// "tap" (clicar), "down" (apertar e segurar) ou "up" (soltar).
 pub async fn press(id: &str, x: f64, y: f64, action: &str) -> anyhow::Result<()> {
     let page = page_of(id)?;
+    // O Cloudflare recusa o clique que o app manda pela porta de controle do navegador, então no
+    // Windows o toque vira um clique do mouse de verdade, na janela trazida para a tela do PC.
+    if cfg!(windows) {
+        return real_press(id, &page, x, y, action).await;
+    }
     let size = page
         .evaluate("[window.innerWidth, window.innerHeight]")
         .await?
@@ -168,6 +173,39 @@ pub async fn press(id: &str, x: f64, y: f64, action: &str) -> anyhow::Result<()>
             .await?;
     }
     Ok(())
+}
+
+/// O toque do celular como um clique do mouse na tela do PC: a janela vem para a tela (se ainda
+/// não estava) e o ponto da imagem vira o ponto da tela.
+async fn real_press(id: &str, page: &Page, x: f64, y: f64, action: &str) -> anyhow::Result<()> {
+    let on_screen = PENDING
+        .lock()
+        .iter()
+        .any(|p| p.info.id == id && p.info.on_screen);
+    if !on_screen {
+        show_on_pc(id).await?;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    }
+    // Onde a página começa na tela: a janela, menos as bordas dos lados e a barra de cima.
+    let [left, top, outer_w, outer_h, inner_w, inner_h, scale] = page
+        .evaluate("[screenX, screenY, outerWidth, outerHeight, innerWidth, innerHeight, devicePixelRatio]")
+        .await?
+        .into_value::<[f64; 7]>()?;
+    let border = ((outer_w - inner_w) / 2.0).max(0.0);
+    let page_left = left + border;
+    let page_top = top + (outer_h - inner_h) - border;
+    let px = (page_left + x.clamp(0.0, 1.0) * inner_w) * scale;
+    let py = (page_top + y.clamp(0.0, 1.0) * inner_h) * scale;
+    let action = action.to_string();
+    tokio::task::spawn_blocking(move || {
+        crate::taskbar::real_click(
+            px.round() as i32,
+            py.round() as i32,
+            (left * scale) as i32,
+            &action,
+        )
+    })
+    .await?
 }
 
 /// Há um login esperando a pessoa (as janelas que ele abrir, como a do Google, ficam).
