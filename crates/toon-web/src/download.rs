@@ -115,6 +115,7 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
     let mut found: Vec<String> = Vec::new();
     let mut title = String::new();
     let (mut last_height, mut still) = (0i64, 0);
+    let mut last_y: i64 = tab.eval("Math.round(window.scrollY)").await.unwrap_or(0);
     for _ in 0..600 {
         if still >= 6 {
             break;
@@ -123,10 +124,26 @@ pub async fn fetch_chapter(url: &str, progress: impl Fn(Stage)) -> anyhow::Resul
         struct Step {
             height: i64,
             bottom: bool,
+            before: i64,
+            after: i64,
+            screen: i64,
         }
         let step: Step = tab
-            .eval("(() => { window.scrollBy(0, Math.round(window.innerHeight * 0.9)); const h = document.documentElement.scrollHeight; return { height: h, bottom: window.scrollY + window.innerHeight >= h - 4 } })()")
+            .eval("(() => { const before = Math.round(window.scrollY); window.scrollBy(0, Math.round(window.innerHeight * 0.9)); const h = document.documentElement.scrollHeight; return { height: h, bottom: window.scrollY + window.innerHeight >= h - 4, before, after: Math.round(window.scrollY), screen: window.innerHeight } })()")
             .await?;
+        // O leitor pulou sozinho para longe (o MangaFire volta para onde a conta parou, segundos
+        // depois de abrir, já com a rolagem começada): de volta ao topo, para não pular páginas.
+        if step.before > last_y + step.screen * 3 {
+            tracing::info!("o leitor pulou de {last_y} para {}: de volta ao topo", step.before);
+            let _: serde_json::Value = tab.eval("(window.scrollTo(0, 0), 0)").await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            tab.frame().await;
+            (last_y, still) = (0, 0);
+            // O que foi visto antes do pulo vem de novo na ordem certa (e com outro endereço).
+            found.clear();
+            continue;
+        }
+        last_y = step.after;
         still = if step.bottom && step.height == last_height {
             still + 1
         } else {
