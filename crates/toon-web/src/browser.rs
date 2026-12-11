@@ -226,6 +226,16 @@ impl Tab {
         .unwrap_or(false)
     }
 
+    /// Se o Cloudflare bloqueou o acesso ("Sorry, you have been blocked"). Isso não é uma
+    /// verificação: não tem o que clicar, só esperar o bloqueio passar.
+    pub async fn is_blocked(&self) -> bool {
+        self.eval::<bool>(
+            r"/you have been blocked|you are unable to access|você foi bloqueado/i.test((document.body?.innerText ?? '').slice(0, 400))",
+        )
+        .await
+        .unwrap_or(false)
+    }
+
     async fn place(&self, left: i64, top: i64) -> anyhow::Result<()> {
         place(&self.page, left, top).await
     }
@@ -252,6 +262,11 @@ impl Tab {
         let mut waited = false;
         let mut pending: Option<String> = None;
         let result = loop {
+            if self.is_blocked().await {
+                break Err(anyhow!(
+                    "O site bloqueou o acesso deste PC por um tempo. Tente de novo mais tarde."
+                ));
+            }
             if !self.is_challenged().await {
                 break Ok(());
             }
