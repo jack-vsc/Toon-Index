@@ -151,12 +151,107 @@ class _WorkScreenState extends State<WorkScreen> {
     }
   }
 
-  /// Every chapter not on the phone yet, one after another, to read without internet (on a plane, say).
-  Future<void> _downloadAll() async {
-    for (final c in _readable.where((c) => !_downloaded.contains(c.id)).toList()) {
-      if (!mounted) return;
+  /// The chapters of a batch download: how many, how many arrived, and whether to stop.
+  int? _batchTotal;
+  int _batchDone = 0;
+  bool _batchStop = false;
+
+  /// Several chapters, one after another, to read without internet (on a plane, say).
+  Future<void> _downloadMany(List<LibraryChapter> chapters) async {
+    setState(() => (_batchTotal = chapters.length, _batchDone = 0, _batchStop = false));
+    for (final c in chapters) {
+      if (!mounted || _batchStop) break;
       await _download(c);
+      if (mounted) setState(() => _batchDone++);
     }
+    if (mounted) setState(() => _batchTotal = null);
+  }
+
+  /// Which chapters to download at once: the ones not read yet, all of them, or a range.
+  Future<void> _chooseDownloads() async {
+    final missing = _readable.where((c) => !_downloaded.contains(c.id) && c.chapter != null).toList()
+      ..sort((a, b) => a.chapter!.compareTo(b.chapter!));
+    if (missing.isEmpty) return;
+    final records = {for (final r in widget.view.records) r.chapter: r};
+    final unread = missing.where((c) => !_isRead(c.chapter!, records[c.chapter])).toList();
+    final from = TextEditingController(text: chapterLabel(missing.first.chapter!));
+    final to = TextEditingController(text: chapterLabel(missing.last.chapter!));
+    final chosen = await showModalBottomSheet<List<LibraryChapter>>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => StatefulBuilder(builder: (sheet, refresh) {
+        final a = double.tryParse(from.text.replaceAll(',', '.'));
+        final b = double.tryParse(to.text.replaceAll(',', '.'));
+        final range = a == null || b == null
+            ? <LibraryChapter>[]
+            : missing.where((c) => c.chapter! >= (a < b ? a : b) && c.chapter! <= (a < b ? b : a)).toList();
+        Widget number(TextEditingController field, String label) => SizedBox(
+              width: 90,
+              child: TextField(
+                controller: field,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(labelText: label, isDense: true),
+                onChanged: (_) => refresh(() {}),
+              ),
+            );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(sheet).viewInsets.bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Baixar para ler sem internet', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            const Text('Só os capítulos que estão no PC e ainda não estão no celular.', style: TextStyle(color: muted, fontSize: 13)),
+            const SizedBox(height: 8),
+            if (unread.isNotEmpty)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.auto_stories),
+                title: Text('Os não lidos (${unread.length})'),
+                subtitle: Text('${chapterLabel(unread.first.chapter!)} a ${chapterLabel(unread.last.chapter!)}'),
+                onTap: () => Navigator.pop(sheet, unread),
+              ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.select_all),
+              title: Text('Todos (${missing.length})'),
+              subtitle: Text('${chapterLabel(missing.first.chapter!)} a ${chapterLabel(missing.last.chapter!)}'),
+              onTap: () => Navigator.pop(sheet, missing),
+            ),
+            const SizedBox(height: 6),
+            Row(children: [
+              const Icon(Icons.linear_scale, color: muted),
+              const SizedBox(width: 14),
+              number(from, 'Do'),
+              const SizedBox(width: 10),
+              number(to, 'Ao'),
+              const Spacer(),
+              FilledButton(
+                onPressed: range.isEmpty ? null : () => Navigator.pop(sheet, range),
+                child: Text('Baixar (${range.length})'),
+              ),
+            ]),
+          ]),
+        );
+      }),
+    );
+    if (chosen != null && chosen.isNotEmpty) await _downloadMany(chosen);
+  }
+
+  /// "Baixar vários", or how the batch is going and a way to stop it.
+  Widget _batchButton() {
+    final total = _batchTotal;
+    if (total != null) {
+      return OutlinedButton.icon(
+        onPressed: _batchStop ? null : () => setState(() => _batchStop = true),
+        icon: const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+        label: Text(_batchStop ? 'Parando…' : 'Baixando ${_batchDone + 1} de $total · Parar'),
+      );
+    }
+    return OutlinedButton.icon(
+      onPressed: _downloading.isEmpty ? _chooseDownloads : null,
+      icon: const Icon(Icons.download_for_offline, size: 18),
+      label: const Text('Baixar vários'),
+    );
   }
 
   Future<void> _removeDownload(LibraryChapter c) async {
@@ -309,6 +404,7 @@ class _WorkScreenState extends State<WorkScreen> {
               OutlinedButton(onPressed: () => _browse(view.update!.url), child: Text('Último · ${view.work.unitShort} ${chapterLabel(view.update!.latest)}')),
             if (view.update != null)
               IconButton.outlined(tooltip: 'Baixar o capítulo novo para ler sem internet', icon: const Icon(Icons.download), onPressed: () => _downloadUpdate(view.update!)),
+            if (missing.isNotEmpty || _batchTotal != null) _batchButton(),
             if (widget.api.paired)
               OutlinedButton.icon(
                 onPressed: _next,
@@ -366,13 +462,9 @@ class _WorkScreenState extends State<WorkScreen> {
             ]),
             if (rows.isEmpty) const Padding(padding: EdgeInsets.symmetric(vertical: 10), child: Text('Nenhum capítulo lido ou traduzido ainda.', style: TextStyle(color: muted))),
             for (final n in numbers) _chapterRow(view.work, n, rows[n]!.record, rows[n]!.versions),
-            if (missing.isNotEmpty) ...[
+            if (missing.isNotEmpty || _batchTotal != null) ...[
               const SizedBox(height: 6),
-              TextButton.icon(
-                onPressed: _downloading.isEmpty ? _downloadAll : null,
-                icon: const Icon(Icons.download_for_offline),
-                label: Text('Baixar todos do PC para o celular (${missing.length})'),
-              ),
+              _batchButton(),
             ],
           ]),
           if (_phone.isNotEmpty) ...[

@@ -18,6 +18,12 @@ $old = Join-Path $dir 'toon-index.old.exe'
 Remove-Item $old -Force -ErrorAction SilentlyContinue
 if (Test-Path $exe) { Rename-Item $exe 'toon-index.old.exe' }
 Copy-Item $built $exe
+# O app do celular mais novo (node scripts/phone-release.mjs), que o PC oferece aos celulares.
+$phone = Join-Path $root 'mobile\build'
+if (Test-Path (Join-Path $phone 'MangaIndex.json')) {
+  New-Item -ItemType Directory -Force (Join-Path $dir 'phone') | Out-Null
+  Copy-Item (Join-Path $phone 'MangaIndex.apk'), (Join-Path $phone 'MangaIndex.json') (Join-Path $dir 'phone') -Force
+}
 
 $shell = New-Object -ComObject WScript.Shell
 $links = @(
